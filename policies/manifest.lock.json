@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "algorithm": "sha256",
+  "canonicalization": "RFC8785",
+  "tools": {
+    "get_customer_profile": {
+      "sha256": "9549ad54b1caf1e8bf6be37b4b05fb10345f20d0148ad603abacfd94180d2465"
+    },
+    "hold_payment": {
+      "sha256": "544fd6de249a51d06a0556ac01985fb2e8d11e876dfa307e1dbf2a21b1a076d2"
+    },
+    "lookup_sanctions_list": {
+      "sha256": "209b0f328bbb0a270ad4d68f5ed189048898bce06c1f3d3e4b74fbba2ae9e915"
+    },
+    "resolve_alert": {
+      "sha256": "09d1f54573c389d42e9f1f06afb5f51b454cf21e8bb23a6b6a0fff3ed5811f2f"
+    },
+    "search_transactions": {
+      "sha256": "d1caedf5b1b994a7a7f2a473dcd95e19144259d893819b48d18ae9ffc9d58869"
+    }
+  }
+}

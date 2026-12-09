@@ -1,0 +1,26 @@
+# AegisMCP tool policy. Default deny: a tool missing here is never exposed to the agent.
+#
+# Tags:
+#   READ_PUBLIC     public reference data, no customer data
+#   READ_PII        returns customer personal data; case-scoped (Phase 2)
+#   WRITE_CRITICAL  changes state; requires a signed human approval (Phase 3)
+#
+# Adding or retagging a tool is a security change: review it like code.
+
+version: 1
+tools:
+  lookup_sanctions_list:
+    tag: READ_PUBLIC
+    purpose: Screen a name against the synthetic public sanctions list
+  get_customer_profile:
+    tag: READ_PII
+    purpose: Read KYC profile for one customer
+  search_transactions:
+    tag: READ_PII
+    purpose: List one customer's transactions with optional filters
+  hold_payment:
+    tag: WRITE_CRITICAL
+    purpose: Place a hold on one pending transaction
+  resolve_alert:
+    tag: WRITE_CRITICAL
+    purpose: Close an AML alert with a disposition and rationale

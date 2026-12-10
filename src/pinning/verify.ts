@@ -1,4 +1,5 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { CanonicalizationError } from "../crypto/canonical.js";
 import type { ToolRegistry } from "../policy/registry.js";
 import type { ToolPolicy } from "../policy/schema.js";
 import { computeToolPin, type ManifestLock } from "./manifest.js";
@@ -8,9 +9,10 @@ import { computeToolPin, type ManifestLock } from "./manifest.js";
  * - UNPINNED: the upstream offers a tool nobody reviewed (shadow tool).
  * - UNREGISTERED: pinned, but the policy does not tag it, so no control applies.
  * - DUPLICATE: the upstream lists one name twice; which copy the agent sees is undefined.
+ * - MALFORMED: the definition cannot be canonicalized, so it cannot be compared to its pin.
  * - MISSING: pinned, but the upstream no longer offers it (availability, not integrity).
  */
-export type ViolationKind = "MUTATED" | "UNPINNED" | "UNREGISTERED" | "DUPLICATE" | "MISSING";
+export type ViolationKind = "MUTATED" | "UNPINNED" | "UNREGISTERED" | "DUPLICATE" | "MALFORMED" | "MISSING";
 
 export interface Violation {
   readonly kind: ViolationKind;
@@ -66,7 +68,15 @@ export function verifyManifest(
       continue;
     }
 
-    const actual = computeToolPin(tool);
+    let actual: string;
+    try {
+      actual = computeToolPin(tool);
+    } catch (error: unknown) {
+      // One hostile definition must not crash verification of the others.
+      if (!(error instanceof CanonicalizationError)) throw error;
+      violations.push({ kind: "MALFORMED", tool: tool.name });
+      continue;
+    }
     if (actual !== expected) {
       violations.push({ kind: "MUTATED", tool: tool.name, expected, actual });
       continue;

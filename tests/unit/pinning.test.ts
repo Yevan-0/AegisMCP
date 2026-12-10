@@ -12,9 +12,11 @@ tools:
   get_customer_profile:
     tag: READ_PII
     purpose: Read a profile
+    case_argument: customer_id
   hold_payment:
     tag: WRITE_CRITICAL
     purpose: Hold a payment
+    case_argument: customer_id
 `),
 );
 
@@ -86,6 +88,13 @@ describe("verifyManifest", () => {
     const extra: Tool = { name: "resolve_alert", inputSchema: { type: "object" } };
     const result = verifyManifest([profile, hold, extra], buildManifestLock([profile, hold, extra]), registry);
     expect(result.violations).toEqual([{ kind: "UNREGISTERED", tool: "resolve_alert" }]);
+  });
+
+  it("flags a definition that cannot be canonicalized without failing the others", () => {
+    const hostile = { ...profile, annotations: { title: Number.NaN } } as unknown as Tool;
+    const result = verifyManifest([hostile, hold], lock, registry);
+    expect(result.violations).toEqual([{ kind: "MALFORMED", tool: "get_customer_profile" }]);
+    expect(result.trusted.map((t) => t.definition.name)).toEqual(["hold_payment"]);
   });
 
   it("reports a pinned tool that disappeared", () => {

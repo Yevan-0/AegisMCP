@@ -2,8 +2,11 @@
 #
 # Tags:
 #   READ_PUBLIC     public reference data, no customer data
-#   READ_PII        returns customer personal data; case-scoped (Phase 2)
-#   WRITE_CRITICAL  changes state; requires a signed human approval (Phase 3)
+#   READ_PII        returns customer personal data; case-scoped
+#   WRITE_CRITICAL  changes state; case-scoped and requires a signed human approval (Phase 3)
+#
+# case_argument names the argument that must equal the token's allowed_case_id.
+# Required for READ_PII and WRITE_CRITICAL, forbidden for READ_PUBLIC.
 #
 # Adding or retagging a tool is a security change: review it like code.
 
@@ -15,12 +18,16 @@ tools:
   get_customer_profile:
     tag: READ_PII
     purpose: Read KYC profile for one customer
+    case_argument: customer_id
   search_transactions:
     tag: READ_PII
     purpose: List one customer's transactions with optional filters
+    case_argument: customer_id
   hold_payment:
     tag: WRITE_CRITICAL
     purpose: Place a hold on one pending transaction
+    case_argument: customer_id
   resolve_alert:
     tag: WRITE_CRITICAL
     purpose: Close an AML alert with a disposition and rationale
+    case_argument: customer_id

@@ -9,6 +9,7 @@ tools:
   get_customer_profile:
     tag: READ_PII
     purpose: Read a profile
+    case_argument: customer_id
 `;
 
 describe("policy loader", () => {
@@ -35,6 +36,8 @@ describe("policy loader", () => {
       `${VALID}  get_customer_profile:\n    tag: READ_PUBLIC\n    purpose: Downgraded\n`,
     ],
     ["malformed YAML", "version: 1\ntools: [unclosed"],
+    ["a READ_PII tool without case_argument", VALID.replace("    case_argument: customer_id\n", "")],
+    ["a READ_PUBLIC tool with case_argument", VALID.replace("READ_PII", "READ_PUBLIC")],
   ])("rejects %s", (_label, text) => {
     expect(() => parsePolicy(text)).toThrow(PolicyLoadError);
   });

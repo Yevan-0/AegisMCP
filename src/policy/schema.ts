@@ -7,10 +7,28 @@ export type ToolTag = z.infer<typeof ToolTag>;
 /** MCP tool names allowed in policy: lowercase snake_case, max 64 characters. */
 export const ToolName = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/, "tool name must be lowercase snake_case");
 
-export const ToolPolicy = z.strictObject({
-  tag: ToolTag,
-  purpose: z.string().min(1).max(200),
-});
+/** Argument names follow the same shape as tool names. */
+const ArgumentName = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/, "argument name must be lowercase snake_case");
+
+export const ToolPolicy = z
+  .strictObject({
+    tag: ToolTag,
+    purpose: z.string().min(1).max(200),
+    /**
+     * The argument that names the customer the call touches. The gateway
+     * requires it to equal the token's allowed_case_id. Mandatory for any tool
+     * that reads customer data or changes state; forbidden on public tools.
+     */
+    case_argument: ArgumentName.optional(),
+  })
+  .superRefine((tool, ctx) => {
+    if (tool.tag !== "READ_PUBLIC" && tool.case_argument === undefined) {
+      ctx.addIssue({ code: "custom", message: `${tool.tag} tools must declare case_argument`, path: ["case_argument"] });
+    }
+    if (tool.tag === "READ_PUBLIC" && tool.case_argument !== undefined) {
+      ctx.addIssue({ code: "custom", message: "READ_PUBLIC tools must not declare case_argument", path: ["case_argument"] });
+    }
+  });
 export type ToolPolicy = z.infer<typeof ToolPolicy>;
 
 /**

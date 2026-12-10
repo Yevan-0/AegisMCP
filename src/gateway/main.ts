@@ -5,6 +5,7 @@ import { connectMockUpstream } from "../pinning/upstream-tools.js";
 import { isIntegrityViolation } from "../pinning/verify.js";
 import { loadPolicy } from "../policy/loader.js";
 import { ToolRegistry } from "../policy/registry.js";
+import { Throttle } from "../ratelimit/throttle.js";
 import { TOOL_ARG_SCHEMAS } from "../validation/tool-args.js";
 import { stderrLogger as log } from "./log.js";
 import { createGatewayHttpServer } from "./server.js";
@@ -13,7 +14,8 @@ import { TrustedUpstream } from "./upstream.js";
 /** Starts the gateway. Every startup check fails closed: the process exits instead of serving. */
 async function main(): Promise<void> {
   const env = loadEnv();
-  const registry = new ToolRegistry(await loadPolicy(env.AEGIS_POLICY_PATH));
+  const policy = await loadPolicy(env.AEGIS_POLICY_PATH);
+  const registry = new ToolRegistry(policy);
   const missingSchemas = registry.names().filter((name) => !TOOL_ARG_SCHEMAS.has(name));
   if (missingSchemas.length > 0) throw new Error(`No gateway argument schema for: ${missingSchemas.join(", ")}`);
 
@@ -38,6 +40,7 @@ async function main(): Promise<void> {
       maxTtlSeconds: env.AEGIS_MAX_TOKEN_TTL_SECONDS,
     },
     log,
+    throttle: new Throttle(policy.rate_limits),
     allowedHosts: [hostPort, `localhost:${env.AEGIS_GATEWAY_PORT}`],
   });
   server.listen(env.AEGIS_GATEWAY_PORT, env.AEGIS_GATEWAY_HOST, () => {

@@ -6,7 +6,8 @@ export type DenyCode =
   | "CASE_SCOPE_VIOLATION"
   | "APPROVAL_REQUIRED"
   | "RESPONSE_SCOPE_VIOLATION"
-  | "UPSTREAM_ERROR";
+  | "UPSTREAM_ERROR"
+  | "RATE_LIMITED";
 
 /**
  * What the agent may learn from a denial. Request-side codes help an honest
@@ -22,12 +23,23 @@ const AGENT_VISIBLE: Readonly<Record<DenyCode, string>> = {
   APPROVAL_REQUIRED: "APPROVAL_REQUIRED",
   RESPONSE_SCOPE_VIOLATION: "POLICY_DENIED",
   UPSTREAM_ERROR: "POLICY_DENIED",
+  RATE_LIMITED: "RATE_LIMITED",
 };
 
-/** A generic denial: no argument values, no validation details, no upstream text. */
-export function denialResult(code: DenyCode, requestId: string): CallToolResult {
+/**
+ * A generic denial: no argument values, no validation details, no upstream text.
+ * Rate-limit denials add the wait in whole seconds so an honest agent can back
+ * off. A lockout shows as RATE_LIMITED too: the agent is not told which of its
+ * calls tripped detection.
+ */
+export function denialResult(code: DenyCode, requestId: string, retryAfterMs?: number): CallToolResult {
+  const retry = retryAfterMs === undefined ? "" : ` Retry after ${retryAfterSeconds(retryAfterMs)}s.`;
   return {
     isError: true,
-    content: [{ type: "text", text: `Denied by AegisMCP policy (${AGENT_VISIBLE[code]}). Reference: ${requestId}` }],
+    content: [{ type: "text", text: `Denied by AegisMCP policy (${AGENT_VISIBLE[code]}).${retry} Reference: ${requestId}` }],
   };
+}
+
+export function retryAfterSeconds(ms: number): number {
+  return Math.max(1, Math.ceil(ms / 1000));
 }

@@ -2,11 +2,18 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  type CallToolResult,
+  CallToolRequestSchema,
+  ErrorCode,
+  ListToolsRequestSchema,
+  McpError,
+} from "@modelcontextprotocol/sdk/types.js";
 import type { CryptoKey } from "jose";
 import { type AgentClaims, type TokenSettings, verifyAgentToken } from "../authz/agent-jwt.js";
-import { denialResult } from "./errors.js";
-import type { Logger } from "./log.js";
+import type { Throttle } from "../ratelimit/throttle.js";
+import { denialResult, retryAfterSeconds } from "./errors.js";
+import type { LogFields, Logger } from "./log.js";
 import { authorizeCall, authorizeResponse } from "./pipeline.js";
 import type { TrustedUpstream } from "./upstream.js";
 
@@ -15,6 +22,8 @@ export interface GatewayOptions {
   readonly agentPublicKey: CryptoKey;
   readonly tokenSettings: TokenSettings;
   readonly log: Logger;
+  /** Rate limits, concurrency cap and denial lockout. */
+  readonly throttle: Throttle;
   /** Host header values accepted (DNS-rebinding protection), e.g. ["127.0.0.1:8787"]. */
   readonly allowedHosts: readonly string[];
 }
@@ -44,6 +53,12 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
   const server = new Server({ name: "aegis-gateway", version: "0.2.0" }, { capabilities: { tools: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    // Every tools/list re-verifies the upstream, so it is charged: spamming it would amplify load upstream.
+    const admitted = options.throttle.admitList(claims.analystId);
+    if (!admitted.allowed) {
+      log("warn", "throttle.denied", { analyst: claims.analystId, method: "tools/list", reason: admitted.reason });
+      throw new McpError(ErrorCode.InvalidRequest, `Rate limited. Retry after ${retryAfterSeconds(admitted.retryAfterMs)}s.`);
+    }
     await upstream.refresh();
     return { tools: upstream.definitions() };
   });
@@ -52,32 +67,50 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
     const requestId = randomUUID();
     const base = { requestId, analyst: claims.analystId, case: claims.allowedCaseId, tool: request.params.name };
 
-    const decision = authorizeCall(
-      { claims, toolName: request.params.name, rawArgs: request.params.arguments },
-      (name) => upstream.get(name),
-    );
-    if (decision.kind === "deny") {
-      log("warn", "call.denied", { ...base, stage: "request", code: decision.code, detail: decision.detail });
-      return denialResult(decision.code, requestId);
+    // Throttle first: calls that the pipeline later denies still spend budget.
+    const cost = options.throttle.callCost(upstream.get(request.params.name)?.policy.tag);
+    const admitted = options.throttle.admitCall(claims.analystId, cost);
+    if (!admitted.allowed) {
+      log("warn", "throttle.denied", { ...base, reason: admitted.reason, retryAfterMs: admitted.retryAfterMs });
+      return denialResult("RATE_LIMITED", requestId, admitted.retryAfterMs);
     }
 
-    let result;
     try {
-      result = await upstream.call(decision.value.tool.definition.name, decision.value.args);
-    } catch (error: unknown) {
-      log("error", "call.upstream_error", { ...base, error: error instanceof Error ? error.message : String(error) });
-      return denialResult("UPSTREAM_ERROR", requestId);
-    }
+      const decision = authorizeCall(
+        { claims, toolName: request.params.name, rawArgs: request.params.arguments },
+        (name) => upstream.get(name),
+      );
+      if (decision.kind === "deny") {
+        log("warn", "call.denied", { ...base, stage: "request", code: decision.code, detail: decision.detail });
+        if (options.throttle.recordDenial(claims.analystId, decision.code)) {
+          log("error", "throttle.lockout", { ...base, trigger: decision.code });
+        }
+        return denialResult(decision.code, requestId);
+      }
 
+      let result;
+      try {
+        result = await upstream.call(decision.value.tool.definition.name, decision.value.args);
+      } catch (error: unknown) {
+        log("error", "call.upstream_error", { ...base, error: error instanceof Error ? error.message : String(error) });
+        return denialResult("UPSTREAM_ERROR", requestId);
+      }
+      return finishCall(result, base, decision.value.tool.policy.tag);
+    } finally {
+      admitted.release();
+    }
+  });
+
+  function finishCall(result: CallToolResult, base: LogFields & { requestId: string }, tag: string): CallToolResult {
     const checked = authorizeResponse(result, claims);
     if (checked.kind === "deny") {
       log("error", "call.denied", { ...base, stage: "response", code: checked.code, detail: checked.detail });
-      return denialResult(checked.code, requestId);
+      return denialResult(checked.code, base.requestId);
     }
 
-    log("info", "call.allowed", { ...base, tag: decision.value.tool.policy.tag });
+    log("info", "call.allowed", { ...base, tag });
     return checked.value;
-  });
+  }
 
   return server;
 }
@@ -86,6 +119,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: Gatewa
   const path = new URL(req.url ?? "/", "http://gateway.invalid").pathname;
   if (path !== MCP_PATH) return sendJson(res, 404, { error: "not_found" });
   if (req.method !== "POST") return sendJson(res, 405, { error: "method_not_allowed" }, { allow: "POST" });
+
+  // Stage 0: coarse per-client limit, before the comparatively expensive signature check.
+  const client = req.socket.remoteAddress ?? "unknown";
+  const preAuth = options.throttle.preAuth(client);
+  if (!preAuth.allowed) {
+    options.log("warn", "throttle.pre_auth_denied", { client });
+    return sendJson(res, 429, { error: "rate_limited" }, { "retry-after": String(retryAfterSeconds(preAuth.retryAfterMs)) });
+  }
 
   // Stage 1: authentication happens before any MCP parsing.
   const auth = await verifyAgentToken(bearerToken(req), options.agentPublicKey, options.tokenSettings);

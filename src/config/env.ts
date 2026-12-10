@@ -27,6 +27,13 @@ const Env = z.object({
   /** Runtime state: pending approvals for the approver CLI, revoked token ids. Gitignored. */
   AEGIS_STATE_DIR: z.string().min(1).default("state"),
 
+  /** Hash-chained audit log and its signed checkpoints. Keep them on different storage in production. */
+  AEGIS_AUDIT_LOG_PATH: z.string().min(1).default("logs/audit.jsonl"),
+  AEGIS_AUDIT_CHECKPOINT_PATH: z.string().min(1).default("logs/audit.checkpoints.jsonl"),
+  AEGIS_AUDIT_SIGNER_PRIVATE_KEY_PATH: z.string().min(1).default("keys/audit-signer.key.pem"),
+  AEGIS_AUDIT_SIGNER_PUBLIC_KEY_PATH: z.string().min(1).default("keys/audit-signer.pub.pem"),
+  AEGIS_AUDIT_CHECKPOINT_EVERY: z.coerce.number().int().min(1).max(10_000).default(50),
+
   MOCK_VARIANT: MockVariant.default("clean"),
 });
 export type Env = z.infer<typeof Env>;

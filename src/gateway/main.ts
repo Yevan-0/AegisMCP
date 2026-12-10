@@ -1,3 +1,5 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import { approvalsDir, loadEnv, revocationPath } from "../config/env.js";
 import { loadPublicKey } from "../crypto/keys.js";
 import { readManifestLock } from "../pinning/manifest.js";
@@ -11,13 +13,27 @@ import { HitlGate } from "../hitl/gate.js";
 import { NonceStore } from "../hitl/nonce-store.js";
 import { ApprovalQueue, FileApprovalMirror } from "../hitl/queue.js";
 import { TOOL_ARG_SCHEMAS } from "../validation/tool-args.js";
-import { stderrLogger as log } from "./log.js";
+import { AuditLog } from "../audit/logger.js";
+import { loadPrivateKey } from "../crypto/keys.js";
+import { emergencyLog } from "./log.js";
 import { createGatewayHttpServer } from "./server.js";
 import { TrustedUpstream } from "./upstream.js";
 
 /** Starts the gateway. Every startup check fails closed: the process exits instead of serving. */
 async function main(): Promise<void> {
   const env = loadEnv();
+  // The audit log opens first: without it the gateway must not serve anything.
+  mkdirSync(dirname(env.AEGIS_AUDIT_LOG_PATH), { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(env.AEGIS_AUDIT_CHECKPOINT_PATH), { recursive: true, mode: 0o700 });
+  const audit = AuditLog.open({
+    logPath: env.AEGIS_AUDIT_LOG_PATH,
+    checkpointPath: env.AEGIS_AUDIT_CHECKPOINT_PATH,
+    signerPrivateKey: await loadPrivateKey(env.AEGIS_AUDIT_SIGNER_PRIVATE_KEY_PATH),
+    signerPublicKey: await loadPublicKey(env.AEGIS_AUDIT_SIGNER_PUBLIC_KEY_PATH),
+    checkpointEvery: env.AEGIS_AUDIT_CHECKPOINT_EVERY,
+    echo: (line) => console.error(line),
+  });
+  const log = audit.logger;
   const policy = await loadPolicy(env.AEGIS_POLICY_PATH);
   const registry = new ToolRegistry(policy);
   const missingSchemas = registry.names().filter((name) => !TOOL_ARG_SCHEMAS.has(name));
@@ -70,6 +86,7 @@ async function main(): Promise<void> {
 
   const shutdown = () => {
     server.close();
+    audit.close();
     void upstream.close().finally(() => process.exit(0));
   };
   process.once("SIGINT", shutdown);
@@ -77,6 +94,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  log("error", "gateway.startup_failed", { error: error instanceof Error ? error.message : String(error) });
+  emergencyLog("gateway.startup_failed", error instanceof Error ? error.message : String(error));
   process.exit(1);
 });

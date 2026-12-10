@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server as HttpServer, type Ser
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
+  type CallToolRequest,
   type CallToolResult,
   CallToolRequestSchema,
   ErrorCode,
@@ -12,10 +13,12 @@ import {
 import type { CryptoKey } from "jose";
 import { type AgentClaims, type TokenSettings, verifyAgentToken } from "../authz/agent-jwt.js";
 import type { RevocationList } from "../authz/revocation.js";
+import { AuditWriteError } from "../audit/logger.js";
+import { redactToolResult } from "../dlp/response.js";
 import { approvalTokenFrom, type HitlGate } from "../hitl/gate.js";
 import type { Throttle } from "../ratelimit/throttle.js";
 import { approvalRequiredResult, type DenyCode, denialResult, retryAfterSeconds } from "./errors.js";
-import type { LogFields, Logger } from "./log.js";
+import { emergencyLog, type LogFields, type Logger } from "./log.js";
 import { authorizeCall, authorizeResponse } from "./pipeline.js";
 import type { TrustedUpstream } from "./upstream.js";
 
@@ -71,6 +74,18 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const requestId = randomUUID();
+    try {
+      return await handleCall(request, requestId);
+    } catch (error: unknown) {
+      // Any failure here, including a failed audit write, blocks the call.
+      // The audit log may be the thing that failed, so report on stderr only.
+      const audit = error instanceof AuditWriteError;
+      emergencyLog(audit ? "audit.write_failed" : "call.unhandled", `${requestId}: ${error instanceof Error ? error.message : String(error)}`);
+      return denialResult(audit ? "AUDIT_UNAVAILABLE" : "UPSTREAM_ERROR", requestId);
+    }
+  });
+
+  async function handleCall(request: CallToolRequest, requestId: string): Promise<CallToolResult> {
     const base = {
       requestId,
       analyst: claims.analystId,
@@ -108,7 +123,7 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
         });
         switch (outcome.kind) {
           case "pending":
-            log("warn", "hitl.pending", { ...base, approvalRequest: outcome.requestId, created: outcome.created });
+            log("warn", "hitl.pending", { ...base, approvalRequest: outcome.requestId, created: outcome.created, args: decision.value.args });
             return approvalRequiredResult(outcome.requestId, requestId);
           case "queue_full":
             log("warn", "hitl.queue_full", base);
@@ -121,6 +136,9 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
         }
       }
 
+      // Audit before acting: if this entry cannot be written, the call never reaches the upstream.
+      log("info", "call.forwarding", { ...base, tag: decision.value.tool.policy.tag, args: decision.value.args });
+
       let result;
       try {
         result = await upstream.call(decision.value.tool.definition.name, decision.value.args);
@@ -132,7 +150,7 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
     } finally {
       admitted.release();
     }
-  });
+  }
 
   function finishCall(result: CallToolResult, base: LogFields & { requestId: string }, tag: string): CallToolResult {
     const checked = authorizeResponse(result, claims);
@@ -141,8 +159,10 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
       return denialResult(checked.code, base.requestId);
     }
 
-    log("info", "call.allowed", { ...base, tag });
-    return checked.value;
+    // Stage 9: DLP. The agent gets masked PII; the audit entry records only what was found.
+    const { result: redacted, findings } = redactToolResult(checked.value);
+    log("info", "call.allowed", { ...base, tag, dlp: findings });
+    return redacted;
   }
 
   return server;
@@ -191,7 +211,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: Gatewa
 export function createGatewayHttpServer(options: GatewayOptions): HttpServer {
   return createServer((req, res) => {
     handle(req, res, options).catch((error: unknown) => {
-      options.log("error", "http.unhandled", { error: error instanceof Error ? error.message : String(error) });
+      emergencyLog("http.unhandled", error instanceof Error ? error.message : String(error));
       if (!res.headersSent) sendJson(res, 500, { error: "internal_error" });
       else res.end();
     });

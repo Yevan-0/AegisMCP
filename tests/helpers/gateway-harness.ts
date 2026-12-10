@@ -9,7 +9,8 @@ import type { RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { type CryptoKey, generateKeyPair } from "jose";
 import { type MintRequest, mintAgentToken, type TokenSettings } from "../../src/authz/agent-jwt.js";
-import { type Logger, silentLogger } from "../../src/gateway/log.js";
+import { type Logger, silentLogger, teeLogger } from "../../src/gateway/log.js";
+import { type AuditSink, AuditLog } from "../../src/audit/logger.js";
 import { createGatewayHttpServer } from "../../src/gateway/server.js";
 import { TrustedUpstream } from "../../src/gateway/upstream.js";
 import { createMockServerWithHandles } from "../../src/mock-server/server.js";
@@ -56,6 +57,9 @@ export interface HarnessOptions {
   readonly rateLimits?: RateLimitPolicy | "policy";
   readonly clock?: FakeClock;
   readonly log?: Logger;
+  /** Replace the audit file sinks, e.g. with one that fails. */
+  readonly auditSinks?: { readonly log: AuditSink; readonly checkpoints: AuditSink };
+  readonly auditCheckpointEvery?: number;
 }
 
 export interface Harness {
@@ -73,6 +77,10 @@ export interface Harness {
   readonly approvalSettings: ApprovalSettings;
   /** Plays the human approver: reads the pending file and signs it at the harness clock's time. */
   approve(requestId: string, approverId?: string): Promise<string>;
+  readonly audit: AuditLog;
+  readonly auditLogPath: string;
+  readonly auditCheckpointPath: string;
+  readonly auditPublicKey: CryptoKey;
   mint(overrides?: Partial<MintRequest>): Promise<string>;
   connectAgent(token: string): Promise<Client>;
   close(): Promise<void>;
@@ -95,6 +103,18 @@ export async function startHarness(variant: MockVariant = "clean", options: Harn
     maxTtlSeconds: policy.hitl.approval_token_ttl_seconds,
   };
   const { privateKey, publicKey } = await generateKeyPair("EdDSA", { extractable: true });
+  const auditKeys = await generateKeyPair("EdDSA", { extractable: true });
+  const auditLogPath = join(stateDir, "audit.jsonl");
+  const auditCheckpointPath = join(stateDir, "audit.checkpoints.jsonl");
+  const audit = AuditLog.open({
+    logPath: auditLogPath,
+    checkpointPath: auditCheckpointPath,
+    signerPrivateKey: auditKeys.privateKey,
+    signerPublicKey: auditKeys.publicKey,
+    checkpointEvery: options.auditCheckpointEvery ?? 1_000,
+    now: () => new Date(clock.now()),
+    ...(options.auditSinks === undefined ? {} : { sinks: options.auditSinks }),
+  });
   const mock = createMockServerWithHandles(variant);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   // InMemoryTransport hands over live objects (with undefined members). Round-trip
@@ -119,7 +139,7 @@ export async function startHarness(variant: MockVariant = "clean", options: Harn
     upstream,
     agentPublicKey: publicKey,
     tokenSettings: TOKEN_SETTINGS,
-    log: options.log ?? silentLogger,
+    log: options.log === undefined ? audit.logger : teeLogger(audit.logger, options.log),
     throttle: new Throttle(limits, clock.now),
     hitl: new HitlGate({
       queue: new ApprovalQueue(
@@ -153,6 +173,10 @@ export async function startHarness(variant: MockVariant = "clean", options: Harn
     mockTools: mock.tools,
     clock,
     stateDir,
+    audit,
+    auditLogPath,
+    auditCheckpointPath,
+    auditPublicKey: auditKeys.publicKey,
     approvalsDir,
     revocationPath,
     approverPrivateKey: approver.privateKey,
@@ -182,6 +206,7 @@ export async function startHarness(variant: MockVariant = "clean", options: Harn
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await upstream.close();
       await mock.server.close();
+      audit.close();
       rmSync(stateDir, { recursive: true, force: true });
     },
   };

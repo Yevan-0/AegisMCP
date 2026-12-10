@@ -8,7 +8,8 @@ export type DenyCode =
   | "RESPONSE_SCOPE_VIOLATION"
   | "UPSTREAM_ERROR"
   | "RATE_LIMITED"
-  | "APPROVAL_INVALID";
+  | "APPROVAL_INVALID"
+  | "AUDIT_UNAVAILABLE";
 
 /**
  * What the agent may learn from a denial. Request-side codes help an honest
@@ -28,6 +29,8 @@ const AGENT_VISIBLE: Readonly<Record<DenyCode, string>> = {
   // One code for every approval failure: the agent is not told whether the
   // signature, the arguments or a replay check caught it.
   APPROVAL_INVALID: "APPROVAL_INVALID",
+  // Fail closed: no audit entry, no action. The agent is not told why.
+  AUDIT_UNAVAILABLE: "UNAVAILABLE",
 };
 
 /**

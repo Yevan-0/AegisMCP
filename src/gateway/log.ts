@@ -1,16 +1,34 @@
 /**
- * Minimal structured event log on stderr. Phase 4 replaces this with the
- * redacting, hash-chained audit log.
+ * The gateway's event log interface. In the running gateway this is the
+ * redacting, hash-chained audit log (src/audit/logger.ts); tests may pass a
+ * capturing or silent logger.
  *
- * Callers pass identifiers and decision codes only, never raw arguments or
- * results: those can hold PII until Phase 4's DLP is in place.
+ * Fields may hold parsed arguments: the audit log DLP-redacts every field
+ * before it is hashed or written. A Logger may throw (a failed audit write):
+ * callers treat that as "block".
  */
 export type LogLevel = "info" | "warn" | "error";
-export type LogFields = Readonly<Record<string, string | number | boolean | readonly string[] | undefined>>;
+export type LogFields = Readonly<Record<string, unknown>>;
 export type Logger = (level: LogLevel, event: string, fields?: LogFields) => void;
 
-export const stderrLogger: Logger = (level, event, fields = {}) => {
-  console.error(JSON.stringify({ ts: new Date().toISOString(), level, event, ...fields }));
-};
-
 export const silentLogger: Logger = () => undefined;
+
+/** Calls every logger; the first to throw still stops the caller, after all have run. */
+export function teeLogger(...loggers: readonly Logger[]): Logger {
+  return (level, event, fields) => {
+    let failure: unknown;
+    for (const log of loggers) {
+      try {
+        log(level, event, fields);
+      } catch (error: unknown) {
+        failure ??= error;
+      }
+    }
+    if (failure !== undefined) throw failure;
+  };
+}
+
+/** Last resort when the audit log itself has failed: stderr, identifiers only. */
+export function emergencyLog(event: string, detail: string): void {
+  console.error(JSON.stringify({ ts: new Date().toISOString(), level: "error", event, detail }));
+}

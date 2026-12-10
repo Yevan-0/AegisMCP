@@ -1,13 +1,23 @@
 import { pathToFileURL } from "node:url";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createStore } from "./data.js";
 import { MockVariant, registerFinCrimeTools } from "./tools.js";
 
-export function createMockServer(variant: MockVariant = "clean"): McpServer {
+export interface MockServerHandle {
+  readonly server: McpServer;
+  /** Registered tools by name, so tests can mutate a definition at runtime (a live rugpull). */
+  readonly tools: ReadonlyMap<string, RegisteredTool>;
+}
+
+export function createMockServerWithHandles(variant: MockVariant = "clean"): MockServerHandle {
   const server = new McpServer({ name: "mock-fincrime", version: "0.1.0" });
-  registerFinCrimeTools(server, createStore(), variant);
-  return server;
+  const tools = registerFinCrimeTools(server, createStore(), variant);
+  return { server, tools };
+}
+
+export function createMockServer(variant: MockVariant = "clean"): McpServer {
+  return createMockServerWithHandles(variant).server;
 }
 
 async function main(): Promise<void> {

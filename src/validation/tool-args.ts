@@ -18,7 +18,18 @@ import { CaseId } from "../authz/agent-jwt.js";
  */
 const TransactionId = z.string().regex(/^TX-\d{6}$/);
 const AlertId = z.string().regex(/^ALR-\d{4}$/);
-const FreeText = (max: number) => z.string().min(1).max(max);
+/**
+ * Free text the agent writes and a human approver later reads. Control (Cc) and
+ * format (Cf) characters are refused: ANSI escapes can repaint the approver's
+ * terminal, and bidi overrides or zero-width characters can make the text read
+ * differently from its bytes ("Trojan Source").
+ */
+const FreeText = (max: number) =>
+  z
+    .string()
+    .min(1)
+    .max(max)
+    .regex(/^[^\p{Cc}\p{Cf}]*$/u, "control and invisible formatting characters are not allowed");
 
 export const TOOL_ARG_SCHEMAS: ReadonlyMap<string, z.ZodType<Record<string, unknown>>> = new Map<
   string,

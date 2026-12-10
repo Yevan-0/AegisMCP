@@ -50,8 +50,16 @@ rate_limits:
     list_tools: 1
   # Repeated attempts to leave the case are treated as prompt injection in progress.
   lockout:
-    deny_codes: [CASE_SCOPE_VIOLATION]
+    deny_codes: [CASE_SCOPE_VIOLATION, APPROVAL_INVALID]
     threshold: 5
     window_minutes: 10
     duration_minutes: 15
   max_tracked_keys: 10000
+
+# Human-in-the-loop approval for WRITE_CRITICAL tools (Phase 3).
+hitl:
+  approval_token_ttl_seconds: 300
+  pending_ttl_seconds: 900
+  max_pending_per_analyst: 5
+  max_pending_total: 1000
+  require_distinct_approver: true

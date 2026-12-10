@@ -6,4 +6,10 @@ rate_limits:
   cost: { READ_PUBLIC: 1, READ_PII: 2, WRITE_CRITICAL: 5, unknown_tool: 5, list_tools: 1 }
   lockout: { deny_codes: [CASE_SCOPE_VIOLATION], threshold: 5, window_minutes: 10, duration_minutes: 15 }
   max_tracked_keys: 10000
+hitl:
+  approval_token_ttl_seconds: 300
+  pending_ttl_seconds: 900
+  max_pending_per_analyst: 5
+  max_pending_total: 1000
+  require_distinct_approver: true
 `;

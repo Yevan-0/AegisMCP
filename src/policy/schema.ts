@@ -34,7 +34,13 @@ export type ToolPolicy = z.infer<typeof ToolPolicy>;
 const PositiveInt = z.number().int().positive();
 
 /** Request-side denials that may count toward a lockout. */
-export const LockoutDenyCode = z.enum(["CASE_SCOPE_VIOLATION", "INVALID_ARGUMENTS", "TOOL_NOT_TRUSTED", "APPROVAL_REQUIRED"]);
+export const LockoutDenyCode = z.enum([
+  "CASE_SCOPE_VIOLATION",
+  "INVALID_ARGUMENTS",
+  "TOOL_NOT_TRUSTED",
+  "APPROVAL_REQUIRED",
+  "APPROVAL_INVALID",
+]);
 export type LockoutDenyCode = z.infer<typeof LockoutDenyCode>;
 
 /**
@@ -78,12 +84,33 @@ export const RateLimitPolicy = z
 export type RateLimitPolicy = z.infer<typeof RateLimitPolicy>;
 
 /**
+ * Human-in-the-loop settings for WRITE_CRITICAL tools.
+ * - approval_token_ttl_seconds: how long a signed approval stays usable.
+ * - pending_ttl_seconds: how long a parked request waits for a human.
+ * - require_distinct_approver: the approver must not be the requesting analyst.
+ */
+export const HitlPolicy = z
+  .strictObject({
+    approval_token_ttl_seconds: PositiveInt.max(3_600),
+    pending_ttl_seconds: PositiveInt.max(86_400),
+    max_pending_per_analyst: PositiveInt.max(100),
+    max_pending_total: PositiveInt.max(10_000),
+    require_distinct_approver: z.boolean(),
+  })
+  .refine((h) => h.approval_token_ttl_seconds <= h.pending_ttl_seconds, {
+    message: "approval_token_ttl_seconds must not exceed pending_ttl_seconds",
+    path: ["approval_token_ttl_seconds"],
+  });
+export type HitlPolicy = z.infer<typeof HitlPolicy>;
+
+/**
  * The policy file. `strictObject` rejects unknown keys at every level, so a typo
  * such as `tga: WRITE_CRITICAL` fails loudly instead of leaving a tool untagged.
  */
 export const PolicyFile = z.strictObject({
   version: z.literal(1),
   rate_limits: RateLimitPolicy,
+  hitl: HitlPolicy,
   tools: z.record(ToolName, ToolPolicy).refine((tools) => Object.keys(tools).length > 0, {
     message: "policy must register at least one tool",
   }),

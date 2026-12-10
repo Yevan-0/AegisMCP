@@ -20,7 +20,14 @@ describe("authorizeCall", () => {
   it("allows an in-scope read and returns the parsed arguments", () => {
     expect(call("get_customer_profile", { customer_id: "CUS-00482" })).toEqual({
       kind: "allow",
-      value: { tool: trusted.get("get_customer_profile"), args: { customer_id: "CUS-00482" } },
+      value: { tool: trusted.get("get_customer_profile"), args: { customer_id: "CUS-00482" }, requiresApproval: false },
+    });
+  });
+
+  it("marks an in-scope write for the HITL gate instead of deciding it", () => {
+    expect(call("hold_payment", { customer_id: "CUS-00482", transaction_id: "TX-100231", reason: "r" })).toMatchObject({
+      kind: "allow",
+      value: { requiresApproval: true },
     });
   });
 
@@ -32,7 +39,6 @@ describe("authorizeCall", () => {
     ["an untrusted tool", "export_customer_records", {}, "TOOL_NOT_TRUSTED"],
     ["invalid arguments", "get_customer_profile", { customer_id: "CUS-00482", x: 1 }, "INVALID_ARGUMENTS"],
     ["another customer's id", "get_customer_profile", { customer_id: "CUS-00999" }, "CASE_SCOPE_VIOLATION"],
-    ["a write without approval", "hold_payment", { customer_id: "CUS-00482", transaction_id: "TX-100231", reason: "r" }, "APPROVAL_REQUIRED"],
     ["an out-of-scope write (scope checked before approval)", "hold_payment", { customer_id: "CUS-00999", transaction_id: "TX-200511", reason: "r" }, "CASE_SCOPE_VIOLATION"],
   ])("denies %s", (_label, tool, args, code) => {
     expect(call(tool, args)).toMatchObject({ kind: "deny", code });

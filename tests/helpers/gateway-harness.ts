@@ -1,4 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -16,6 +19,12 @@ import { loadPolicy } from "../../src/policy/loader.js";
 import { ToolRegistry } from "../../src/policy/registry.js";
 import type { RateLimitPolicy } from "../../src/policy/schema.js";
 import { Throttle } from "../../src/ratelimit/throttle.js";
+import { RevocationList } from "../../src/authz/revocation.js";
+import { type ApprovalSettings, signApproval } from "../../src/hitl/approval-token.js";
+import { HitlGate } from "../../src/hitl/gate.js";
+import { NonceStore } from "../../src/hitl/nonce-store.js";
+import { ApprovalQueue, FileApprovalMirror } from "../../src/hitl/queue.js";
+import { loadPendingForApproval } from "../../src/hitl/approver.js";
 
 export const TOKEN_SETTINGS: TokenSettings = { issuer: "test-idp", audience: "aegis-gateway", maxTtlSeconds: 900 };
 
@@ -56,6 +65,14 @@ export interface Harness {
   readonly upstream: TrustedUpstream;
   readonly mockTools: ReadonlyMap<string, RegisteredTool>;
   readonly clock: FakeClock;
+  /** Temp state dir: approvals/ mirror and revoked-tokens.json. Removed on close. */
+  readonly stateDir: string;
+  readonly approvalsDir: string;
+  readonly revocationPath: string;
+  readonly approverPrivateKey: CryptoKey;
+  readonly approvalSettings: ApprovalSettings;
+  /** Plays the human approver: reads the pending file and signs it at the harness clock's time. */
+  approve(requestId: string, approverId?: string): Promise<string>;
   mint(overrides?: Partial<MintRequest>): Promise<string>;
   connectAgent(token: string): Promise<Client>;
   close(): Promise<void>;
@@ -69,6 +86,14 @@ export async function startHarness(variant: MockVariant = "clean", options: Harn
   const clock = options.clock ?? fakeClock();
   const policy = await loadPolicy("policies/tools.policy.yaml");
   const limits = options.rateLimits === "policy" ? policy.rate_limits : (options.rateLimits ?? GENEROUS_LIMITS);
+  const approver = await generateKeyPair("EdDSA", { extractable: true });
+  const stateDir = mkdtempSync(join(tmpdir(), "aegis-state-"));
+  const approvalsDir = join(stateDir, "approvals");
+  const revocationPath = join(stateDir, "revoked-tokens.json");
+  const approvalSettings: ApprovalSettings = {
+    audience: TOKEN_SETTINGS.audience,
+    maxTtlSeconds: policy.hitl.approval_token_ttl_seconds,
+  };
   const { privateKey, publicKey } = await generateKeyPair("EdDSA", { extractable: true });
   const mock = createMockServerWithHandles(variant);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -96,6 +121,22 @@ export async function startHarness(variant: MockVariant = "clean", options: Harn
     tokenSettings: TOKEN_SETTINGS,
     log: options.log ?? silentLogger,
     throttle: new Throttle(limits, clock.now),
+    hitl: new HitlGate({
+      queue: new ApprovalQueue(
+        {
+          pendingTtlMs: policy.hitl.pending_ttl_seconds * 1000,
+          maxPendingPerAnalyst: policy.hitl.max_pending_per_analyst,
+          maxTotal: policy.hitl.max_pending_total,
+        },
+        new FileApprovalMirror(approvalsDir),
+      ),
+      nonces: new NonceStore(10_000),
+      approverPublicKey: approver.publicKey,
+      settings: approvalSettings,
+      requireDistinctApprover: policy.hitl.require_distinct_approver,
+      now: clock.now,
+    }),
+    revocations: new RevocationList(revocationPath),
     allowedHosts,
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -111,6 +152,15 @@ export async function startHarness(variant: MockVariant = "clean", options: Harn
     upstream,
     mockTools: mock.tools,
     clock,
+    stateDir,
+    approvalsDir,
+    revocationPath,
+    approverPrivateKey: approver.privateKey,
+    approvalSettings,
+    async approve(requestId, approverId = "AN-0300") {
+      const record = loadPendingForApproval(approvalsDir, requestId);
+      return signApproval(approver.privateKey, { ...record, requestingAnalystId: record.analystId }, approverId, approvalSettings, clock.now());
+    },
     mint: (overrides = {}) =>
       mintAgentToken(privateKey, TOKEN_SETTINGS, {
         analystId: "AN-0107",
@@ -132,6 +182,7 @@ export async function startHarness(variant: MockVariant = "clean", options: Harn
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await upstream.close();
       await mock.server.close();
+      rmSync(stateDir, { recursive: true, force: true });
     },
   };
 }
@@ -155,4 +206,11 @@ export async function rawCall(url: string, token: string, body: string): Promise
     body,
   });
   return { status: response.status, text: await response.text() };
+}
+
+/** Extracts the approval request id from an APPROVAL_REQUIRED result. */
+export function approvalRequestId(result: unknown): string {
+  const id = /Approval request: ([0-9a-f-]{36})/.exec(resultText(result))?.[1];
+  if (id === undefined) throw new Error(`No approval request id in: ${resultText(result)}`);
+  return id;
 }

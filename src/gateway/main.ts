@@ -1,4 +1,4 @@
-import { loadEnv } from "../config/env.js";
+import { approvalsDir, loadEnv, revocationPath } from "../config/env.js";
 import { loadPublicKey } from "../crypto/keys.js";
 import { readManifestLock } from "../pinning/manifest.js";
 import { connectMockUpstream } from "../pinning/upstream-tools.js";
@@ -6,6 +6,10 @@ import { isIntegrityViolation } from "../pinning/verify.js";
 import { loadPolicy } from "../policy/loader.js";
 import { ToolRegistry } from "../policy/registry.js";
 import { Throttle } from "../ratelimit/throttle.js";
+import { RevocationList } from "../authz/revocation.js";
+import { HitlGate } from "../hitl/gate.js";
+import { NonceStore } from "../hitl/nonce-store.js";
+import { ApprovalQueue, FileApprovalMirror } from "../hitl/queue.js";
 import { TOOL_ARG_SCHEMAS } from "../validation/tool-args.js";
 import { stderrLogger as log } from "./log.js";
 import { createGatewayHttpServer } from "./server.js";
@@ -21,6 +25,7 @@ async function main(): Promise<void> {
 
   const lock = await readManifestLock(env.AEGIS_MANIFEST_LOCK_PATH);
   const agentPublicKey = await loadPublicKey(env.AEGIS_AGENT_JWT_PUBLIC_KEY_PATH);
+  const approverPublicKey = await loadPublicKey(env.AEGIS_APPROVER_PUBLIC_KEY_PATH);
 
   const upstream = new TrustedUpstream(await connectMockUpstream(env.MOCK_VARIANT, "aegis-gateway"), lock, registry, log);
   const initial = await upstream.refresh();
@@ -41,6 +46,22 @@ async function main(): Promise<void> {
     },
     log,
     throttle: new Throttle(policy.rate_limits),
+    hitl: new HitlGate({
+      queue: new ApprovalQueue(
+        {
+          pendingTtlMs: policy.hitl.pending_ttl_seconds * 1000,
+          maxPendingPerAnalyst: policy.hitl.max_pending_per_analyst,
+          maxTotal: policy.hitl.max_pending_total,
+        },
+        new FileApprovalMirror(approvalsDir(env)),
+      ),
+      nonces: new NonceStore(100_000),
+      approverPublicKey,
+      settings: { audience: env.AEGIS_JWT_AUDIENCE, maxTtlSeconds: policy.hitl.approval_token_ttl_seconds },
+      requireDistinctApprover: policy.hitl.require_distinct_approver,
+      now: Date.now,
+    }),
+    revocations: new RevocationList(revocationPath(env)),
     allowedHosts: [hostPort, `localhost:${env.AEGIS_GATEWAY_PORT}`],
   });
   server.listen(env.AEGIS_GATEWAY_PORT, env.AEGIS_GATEWAY_HOST, () => {

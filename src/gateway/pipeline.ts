@@ -11,6 +11,9 @@ import type { DenyCode } from "./errors.js";
  * deny on doubt.
  *
  * Order: trusted-tool lookup (registry + pin) -> Zod parse -> case scope -> tag gate.
+ * The tag gate does not decide WRITE_CRITICAL calls: it marks them for the async
+ * HITL stage (src/hitl/gate.ts), which runs only after scope has passed, so an
+ * out-of-scope write never even reaches a human.
  * ABAC runs on the PARSED arguments, and those same parsed arguments are what
  * gets forwarded: the authorized value and the executed value cannot differ.
  */
@@ -28,6 +31,8 @@ export interface CallRequest {
 export interface AuthorizedCall {
   readonly tool: TrustedTool;
   readonly args: Record<string, unknown>;
+  /** True for WRITE_CRITICAL: the call must pass the HITL gate before it is forwarded. */
+  readonly requiresApproval: boolean;
 }
 
 const deny = (code: DenyCode, detail: string) => ({ kind: "deny", code, detail }) as const;
@@ -47,12 +52,7 @@ export function authorizeCall(
     return deny("CASE_SCOPE_VIOLATION", `${caseArgument} is outside the token's case`);
   }
 
-  if (tool.policy.tag === "WRITE_CRITICAL") {
-    // Fail closed until the Phase 3 approval gate exists.
-    return deny("APPROVAL_REQUIRED", "WRITE_CRITICAL tools need a signed human approval");
-  }
-
-  return { kind: "allow", value: { tool, args: parsed.args } };
+  return { kind: "allow", value: { tool, args: parsed.args, requiresApproval: tool.policy.tag === "WRITE_CRITICAL" } };
 }
 
 export function authorizeResponse(result: CallToolResult, claims: AgentClaims): Decision<CallToolResult> {

@@ -11,8 +11,10 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import type { CryptoKey } from "jose";
 import { type AgentClaims, type TokenSettings, verifyAgentToken } from "../authz/agent-jwt.js";
+import type { RevocationList } from "../authz/revocation.js";
+import { approvalTokenFrom, type HitlGate } from "../hitl/gate.js";
 import type { Throttle } from "../ratelimit/throttle.js";
-import { denialResult, retryAfterSeconds } from "./errors.js";
+import { approvalRequiredResult, type DenyCode, denialResult, retryAfterSeconds } from "./errors.js";
 import type { LogFields, Logger } from "./log.js";
 import { authorizeCall, authorizeResponse } from "./pipeline.js";
 import type { TrustedUpstream } from "./upstream.js";
@@ -24,6 +26,10 @@ export interface GatewayOptions {
   readonly log: Logger;
   /** Rate limits, concurrency cap and denial lockout. */
   readonly throttle: Throttle;
+  /** Human-in-the-loop gate for WRITE_CRITICAL tools. */
+  readonly hitl: HitlGate;
+  /** Revoked access-token ids. */
+  readonly revocations: RevocationList;
   /** Host header values accepted (DNS-rebinding protection), e.g. ["127.0.0.1:8787"]. */
   readonly allowedHosts: readonly string[];
 }
@@ -65,7 +71,18 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const requestId = randomUUID();
-    const base = { requestId, analyst: claims.analystId, case: claims.allowedCaseId, tool: request.params.name };
+    const base = {
+      requestId,
+      analyst: claims.analystId,
+      case: claims.allowedCaseId,
+      token: claims.tokenId,
+      tool: request.params.name,
+    };
+    const deny = (code: DenyCode, detail: string): CallToolResult => {
+      log("warn", "call.denied", { ...base, stage: "request", code, detail });
+      if (options.throttle.recordDenial(claims.analystId, code)) log("error", "throttle.lockout", { ...base, trigger: code });
+      return denialResult(code, requestId);
+    };
 
     // Throttle first: calls that the pipeline later denies still spend budget.
     const cost = options.throttle.callCost(upstream.get(request.params.name)?.policy.tag);
@@ -80,12 +97,28 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
         { claims, toolName: request.params.name, rawArgs: request.params.arguments },
         (name) => upstream.get(name),
       );
-      if (decision.kind === "deny") {
-        log("warn", "call.denied", { ...base, stage: "request", code: decision.code, detail: decision.detail });
-        if (options.throttle.recordDenial(claims.analystId, decision.code)) {
-          log("error", "throttle.lockout", { ...base, trigger: decision.code });
+      if (decision.kind === "deny") return deny(decision.code, decision.detail);
+
+      if (decision.value.requiresApproval) {
+        const outcome = await options.hitl.evaluate({
+          toolName: decision.value.tool.definition.name,
+          args: decision.value.args,
+          claims,
+          approvalToken: approvalTokenFrom(request.params._meta),
+        });
+        switch (outcome.kind) {
+          case "pending":
+            log("warn", "hitl.pending", { ...base, approvalRequest: outcome.requestId, created: outcome.created });
+            return approvalRequiredResult(outcome.requestId, requestId);
+          case "queue_full":
+            log("warn", "hitl.queue_full", base);
+            return denialResult("RATE_LIMITED", requestId);
+          case "rejected":
+            return deny("APPROVAL_INVALID", outcome.reason);
+          case "execute":
+            log("warn", "hitl.approved", { ...base, approvalRequest: outcome.requestId, approver: outcome.approverId });
+            break;
         }
-        return denialResult(decision.code, requestId);
       }
 
       let result;
@@ -132,6 +165,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: Gatewa
   const auth = await verifyAgentToken(bearerToken(req), options.agentPublicKey, options.tokenSettings);
   if (!auth.ok) {
     options.log("warn", "auth.failed", { reason: auth.reason });
+    return sendJson(res, 401, { error: "invalid_token" }, { "www-authenticate": 'Bearer error="invalid_token"' });
+  }
+
+  if (options.revocations.isRevoked(auth.claims.tokenId)) {
+    options.log("warn", "auth.failed", { reason: "REVOKED", token: auth.claims.tokenId });
     return sendJson(res, 401, { error: "invalid_token" }, { "www-authenticate": 'Bearer error="invalid_token"' });
   }
 

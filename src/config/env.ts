@@ -21,6 +21,12 @@ const Env = z.object({
   /** Dev-only: used by mint-agent-token, never by the gateway. */
   AEGIS_AGENT_JWT_PRIVATE_KEY_PATH: z.string().min(1).default("keys/agent-issuer.key.pem"),
 
+  AEGIS_APPROVER_PUBLIC_KEY_PATH: z.string().min(1).default("keys/hitl-approver.pub.pem"),
+  /** Used only by the approver CLI. The gateway never loads it. */
+  AEGIS_APPROVER_PRIVATE_KEY_PATH: z.string().min(1).default("keys/hitl-approver.key.pem"),
+  /** Runtime state: pending approvals for the approver CLI, revoked token ids. Gitignored. */
+  AEGIS_STATE_DIR: z.string().min(1).default("state"),
+
   MOCK_VARIANT: MockVariant.default("clean"),
 });
 export type Env = z.infer<typeof Env>;
@@ -33,4 +39,12 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     throw new Error(`Invalid environment:\n${z.prettifyError(result.error)}`);
   }
   return result.data;
+}
+
+export function approvalsDir(env: Env): string {
+  return `${env.AEGIS_STATE_DIR}/approvals`;
+}
+
+export function revocationPath(env: Env): string {
+  return `${env.AEGIS_STATE_DIR}/revoked-tokens.json`;
 }

@@ -7,7 +7,8 @@ export type DenyCode =
   | "APPROVAL_REQUIRED"
   | "RESPONSE_SCOPE_VIOLATION"
   | "UPSTREAM_ERROR"
-  | "RATE_LIMITED";
+  | "RATE_LIMITED"
+  | "APPROVAL_INVALID";
 
 /**
  * What the agent may learn from a denial. Request-side codes help an honest
@@ -24,6 +25,9 @@ const AGENT_VISIBLE: Readonly<Record<DenyCode, string>> = {
   RESPONSE_SCOPE_VIOLATION: "POLICY_DENIED",
   UPSTREAM_ERROR: "POLICY_DENIED",
   RATE_LIMITED: "RATE_LIMITED",
+  // One code for every approval failure: the agent is not told whether the
+  // signature, the arguments or a replay check caught it.
+  APPROVAL_INVALID: "APPROVAL_INVALID",
 };
 
 /**
@@ -37,6 +41,25 @@ export function denialResult(code: DenyCode, requestId: string, retryAfterMs?: n
   return {
     isError: true,
     content: [{ type: "text", text: `Denied by AegisMCP policy (${AGENT_VISIBLE[code]}).${retry} Reference: ${requestId}` }],
+  };
+}
+
+/**
+ * A parked write. The agent learns the request id to hand to a human; the human
+ * approves with the CLI, and the agent resends the SAME call with the token in
+ * _meta["aegis/approval"].
+ */
+export function approvalRequiredResult(approvalRequestId: string, requestId: string): CallToolResult {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text:
+          `Denied by AegisMCP policy (APPROVAL_REQUIRED). Approval request: ${approvalRequestId}. ` +
+          `A human approver must sign it; then resend the same call with _meta "aegis/approval". Reference: ${requestId}`,
+      },
+    ],
   };
 }
 

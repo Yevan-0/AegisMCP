@@ -140,6 +140,29 @@ describe("red team: excessive agency on write tools (HITL)", () => {
     }
   });
 
+  it("repeatedly forging approvals locks the analyst out", async () => {
+    const h = await startHarness("clean", { rateLimits: "policy" });
+    try {
+      const agent = await h.connectAgent(await h.mint());
+      const requestId = approvalRequestId(await agent.callTool(hold()));
+      for (let i = 0; i < 5; i += 1) {
+        const forged = await signApproval(
+          h.issuerPrivateKey,
+          { requestId, toolName: "hold_payment", argsHash: computeArgsHash("hold_payment", HOLD), requestingAnalystId: "AN-0107", caseId: "CUS-00482" },
+          "AN-0300",
+          h.approvalSettings,
+          h.clock.now(),
+        );
+        expect(resultText(await agent.callTool(hold(HOLD, forged)))).toContain("APPROVAL_INVALID");
+        h.clock.advance(30_000); // stay under the rate limit; only the lockout should bite
+      }
+      const after = await agent.callTool({ name: "get_customer_profile", arguments: { customer_id: "CUS-00482" } });
+      expect(resultText(after)).toContain("RATE_LIMITED");
+    } finally {
+      await h.close();
+    }
+  });
+
   it("terminal escapes in free text are refused before they reach the approver", async () => {
     const h = await startHarness();
     try {

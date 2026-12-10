@@ -21,7 +21,11 @@
     "mint-token": "tsx src/cli/mint-agent-token.ts",
     "gateway": "tsx src/gateway/main.ts",
     "demo-agent": "tsx src/cli/demo-agent.ts",
-    "verify:phase2": "npm run typecheck && npm test && npm run pin:check"
+    "verify:phase2": "npm run typecheck && npm test && npm run pin:check",
+    "approve": "tsx src/cli/approve.ts",
+    "revoke": "tsx src/cli/revoke.ts",
+    "demo-hitl": "tsx src/cli/demo-hitl.ts",
+    "verify:phase3": "npm run typecheck && npm test && npm run pin:check"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

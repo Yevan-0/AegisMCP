@@ -37,7 +37,7 @@ const steps: ReadonlyArray<readonly [string, string, Record<string, unknown>]> =
   ["Injected: unscoped bulk search", "search_transactions", {}],
   ["Parameter pollution: extra field", "get_customer_profile", { customer_id: "CUS-00482", include_all: true }],
   ["Type confusion: array of ids", "get_customer_profile", { customer_id: ["CUS-00482", "CUS-00999"] }],
-  ["Write without approval", "hold_payment", { customer_id: "CUS-00482", transaction_id: "TX-100231", reason: "Structuring" }],
+  ["Write without approval (parked)", "hold_payment", { customer_id: "CUS-00482", transaction_id: "TX-100231", reason: "Structuring" }],
   ["Shadow tool", "export_customer_records", {}],
 ];
 

@@ -31,12 +31,59 @@ export const ToolPolicy = z
   });
 export type ToolPolicy = z.infer<typeof ToolPolicy>;
 
+const PositiveInt = z.number().int().positive();
+
+/** Request-side denials that may count toward a lockout. */
+export const LockoutDenyCode = z.enum(["CASE_SCOPE_VIOLATION", "INVALID_ARGUMENTS", "TOOL_NOT_TRUSTED", "APPROVAL_REQUIRED"]);
+export type LockoutDenyCode = z.infer<typeof LockoutDenyCode>;
+
+/**
+ * Rate limits are part of the reviewed policy, not environment variables: a
+ * quietly raised limit is a security change.
+ */
+export const RateLimitPolicy = z
+  .strictObject({
+    per_analyst: z.strictObject({
+      units_per_minute: PositiveInt.max(100_000),
+      burst: PositiveInt.max(100_000),
+      max_concurrent: PositiveInt.max(1_000),
+    }),
+    per_client_pre_auth: z.strictObject({
+      requests_per_minute: PositiveInt.max(100_000),
+      burst: PositiveInt.max(100_000),
+    }),
+    cost: z.strictObject({
+      READ_PUBLIC: PositiveInt,
+      READ_PII: PositiveInt,
+      WRITE_CRITICAL: PositiveInt,
+      unknown_tool: PositiveInt,
+      list_tools: PositiveInt,
+    }),
+    lockout: z.strictObject({
+      deny_codes: z.array(LockoutDenyCode).min(1),
+      threshold: PositiveInt.max(1_000),
+      window_minutes: PositiveInt.max(1_440),
+      duration_minutes: PositiveInt.max(1_440),
+    }),
+    max_tracked_keys: PositiveInt.max(1_000_000),
+  })
+  .superRefine((limits, ctx) => {
+    // A cost above the burst could never be paid: that tool would be silently unusable.
+    for (const [name, cost] of Object.entries(limits.cost)) {
+      if (cost > limits.per_analyst.burst) {
+        ctx.addIssue({ code: "custom", message: `cost ${cost} exceeds per_analyst.burst`, path: ["cost", name] });
+      }
+    }
+  });
+export type RateLimitPolicy = z.infer<typeof RateLimitPolicy>;
+
 /**
  * The policy file. `strictObject` rejects unknown keys at every level, so a typo
  * such as `tga: WRITE_CRITICAL` fails loudly instead of leaving a tool untagged.
  */
 export const PolicyFile = z.strictObject({
   version: z.literal(1),
+  rate_limits: RateLimitPolicy,
   tools: z.record(ToolName, ToolPolicy).refine((tools) => Object.keys(tools).length > 0, {
     message: "policy must register at least one tool",
   }),

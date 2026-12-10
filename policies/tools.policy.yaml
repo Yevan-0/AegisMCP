@@ -31,3 +31,27 @@ tools:
     tag: WRITE_CRITICAL
     purpose: Close an AML alert with a disposition and rationale
     case_argument: customer_id
+
+# Rate limits (OWASP LLM10). GCRA: units_per_minute is the sustained rate, burst
+# the units spendable at once. Calls cost units by tag; denied calls cost too.
+rate_limits:
+  per_analyst:
+    units_per_minute: 60
+    burst: 20
+    max_concurrent: 3
+  per_client_pre_auth:
+    requests_per_minute: 120
+    burst: 30
+  cost:
+    READ_PUBLIC: 1
+    READ_PII: 2
+    WRITE_CRITICAL: 5
+    unknown_tool: 5
+    list_tools: 1
+  # Repeated attempts to leave the case are treated as prompt injection in progress.
+  lockout:
+    deny_codes: [CASE_SCOPE_VIOLATION]
+    threshold: 5
+    window_minutes: 10
+    duration_minutes: 15
+  max_tracked_keys: 10000

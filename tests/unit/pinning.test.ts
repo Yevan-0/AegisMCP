@@ -4,6 +4,7 @@ import { buildManifestLock, computeToolPin, ManifestLockError } from "../../src/
 import { verifyManifest } from "../../src/pinning/verify.js";
 import { parsePolicy } from "../../src/policy/loader.js";
 import { ToolRegistry } from "../../src/policy/registry.js";
+import { RATE_LIMITS_YAML } from "../fixtures/policy.js";
 
 const registry = new ToolRegistry(
   parsePolicy(`
@@ -17,7 +18,7 @@ tools:
     tag: WRITE_CRITICAL
     purpose: Hold a payment
     case_argument: customer_id
-`),
+${RATE_LIMITS_YAML}`),
 );
 
 const profile: Tool = {

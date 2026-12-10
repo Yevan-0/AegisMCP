@@ -16,7 +16,12 @@
     "pin:check": "tsx src/cli/pin.ts --check",
     "pin:check:rugpull": "tsx src/cli/pin.ts --check --variant rugpull",
     "pin:check:shadow": "tsx src/cli/pin.ts --check --variant shadow",
-    "verify:phase1": "npm run typecheck && npm test && npm run pin:check"
+    "verify:phase1": "npm run typecheck && npm test && npm run pin:check",
+    "keygen": "tsx src/cli/keygen.ts",
+    "mint-token": "tsx src/cli/mint-agent-token.ts",
+    "gateway": "tsx src/gateway/main.ts",
+    "demo-agent": "tsx src/cli/demo-agent.ts",
+    "verify:phase2": "npm run typecheck && npm test && npm run pin:check"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

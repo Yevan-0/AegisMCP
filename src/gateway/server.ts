@@ -1,0 +1,120 @@
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { CryptoKey } from "jose";
+import { type AgentClaims, type TokenSettings, verifyAgentToken } from "../authz/agent-jwt.js";
+import { denialResult } from "./errors.js";
+import type { Logger } from "./log.js";
+import { authorizeCall, authorizeResponse } from "./pipeline.js";
+import type { TrustedUpstream } from "./upstream.js";
+
+export interface GatewayOptions {
+  readonly upstream: TrustedUpstream;
+  readonly agentPublicKey: CryptoKey;
+  readonly tokenSettings: TokenSettings;
+  readonly log: Logger;
+  /** Host header values accepted (DNS-rebinding protection), e.g. ["127.0.0.1:8787"]. */
+  readonly allowedHosts: readonly string[];
+}
+
+const MAX_BODY_BYTES = 64 * 1024;
+const MCP_PATH = "/mcp";
+
+function bearerToken(req: IncomingMessage): string | undefined {
+  const header = req.headers.authorization;
+  if (header === undefined) return undefined;
+  const match = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/.exec(header);
+  return match?.[1];
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { "content-type": "application/json", ...headers });
+  res.end(JSON.stringify(body));
+}
+
+/**
+ * One MCP server per HTTP request, bound to that request's verified claims.
+ * Stateless mode: no session to hijack, and no way for one agent's identity to
+ * leak into another request's handlers.
+ */
+function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
+  const { upstream, log } = options;
+  const server = new Server({ name: "aegis-gateway", version: "0.2.0" }, { capabilities: { tools: {} } });
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    await upstream.refresh();
+    return { tools: upstream.definitions() };
+  });
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const requestId = randomUUID();
+    const base = { requestId, analyst: claims.analystId, case: claims.allowedCaseId, tool: request.params.name };
+
+    const decision = authorizeCall(
+      { claims, toolName: request.params.name, rawArgs: request.params.arguments },
+      (name) => upstream.get(name),
+    );
+    if (decision.kind === "deny") {
+      log("warn", "call.denied", { ...base, stage: "request", code: decision.code, detail: decision.detail });
+      return denialResult(decision.code, requestId);
+    }
+
+    let result;
+    try {
+      result = await upstream.call(decision.value.tool.definition.name, decision.value.args);
+    } catch (error: unknown) {
+      log("error", "call.upstream_error", { ...base, error: error instanceof Error ? error.message : String(error) });
+      return denialResult("UPSTREAM_ERROR", requestId);
+    }
+
+    const checked = authorizeResponse(result, claims);
+    if (checked.kind === "deny") {
+      log("error", "call.denied", { ...base, stage: "response", code: checked.code, detail: checked.detail });
+      return denialResult(checked.code, requestId);
+    }
+
+    log("info", "call.allowed", { ...base, tag: decision.value.tool.policy.tag });
+    return checked.value;
+  });
+
+  return server;
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse, options: GatewayOptions): Promise<void> {
+  const path = new URL(req.url ?? "/", "http://gateway.invalid").pathname;
+  if (path !== MCP_PATH) return sendJson(res, 404, { error: "not_found" });
+  if (req.method !== "POST") return sendJson(res, 405, { error: "method_not_allowed" }, { allow: "POST" });
+
+  // Stage 1: authentication happens before any MCP parsing.
+  const auth = await verifyAgentToken(bearerToken(req), options.agentPublicKey, options.tokenSettings);
+  if (!auth.ok) {
+    options.log("warn", "auth.failed", { reason: auth.reason });
+    return sendJson(res, 401, { error: "invalid_token" }, { "www-authenticate": 'Bearer error="invalid_token"' });
+  }
+
+  const server = createMcpServer(auth.claims, options);
+  const transport = new StreamableHTTPServerTransport({
+    enableJsonResponse: true,
+    maxRequestBodySize: MAX_BODY_BYTES,
+    enableDnsRebindingProtection: true,
+    allowedHosts: [...options.allowedHosts],
+  });
+  res.on("close", () => {
+    void transport.close();
+    void server.close();
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res);
+}
+
+export function createGatewayHttpServer(options: GatewayOptions): HttpServer {
+  return createServer((req, res) => {
+    handle(req, res, options).catch((error: unknown) => {
+      options.log("error", "http.unhandled", { error: error instanceof Error ? error.message : String(error) });
+      if (!res.headersSent) sendJson(res, 500, { error: "internal_error" });
+      else res.end();
+    });
+  });
+}

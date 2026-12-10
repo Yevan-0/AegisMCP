@@ -4,7 +4,7 @@ As of 2026-12-11. Shared copy: [AegisMCP — Build Record & Handover](https://cl
 
 ## Overview
 
-AegisMCP is a zero-trust MCP security gateway and human-in-the-loop (HITL) approval proxy. It sits between an AI investigation agent and a FinCrime (KYC/AML) MCP server and enforces policy on every tool call. Phases 0 to 4 are complete: the design, the mock FinCrime MCP server, manifest pinning, the gateway with JWT case-scoped ABAC, rate limiting with a denial lockout, signed single-use human approvals for write tools, and PII redaction with a hash-chained, signed audit log.
+AegisMCP is a zero-trust MCP security gateway and human-in-the-loop (HITL) approval proxy. It sits between an AI investigation agent and a FinCrime (KYC/AML) MCP server and enforces policy on every tool call. All phases (0 to 5) are complete: the design, the mock FinCrime MCP server, manifest pinning, the gateway with JWT case-scoped ABAC, rate limiting with a denial lockout, signed single-use human approvals for write tools, PII redaction with a hash-chained, signed audit log, and a red-team suite mapped to every threat-model row and run in CI.
 
 The gateway enforces five controls:
 
@@ -24,7 +24,7 @@ Stack: TypeScript (strict), Node.js 20+, `@modelcontextprotocol/sdk`, `zod`, `jo
 | 2.1 | Rate limiting and denial lockout (LLM10) | Done |
 | 3 | HITL approval queue and CLI approval script | Done |
 | 4 | PII redaction and hash-chained audit log | Done |
-| 5 | Vitest red-team attack suite | Not started |
+| 5 | Vitest red-team attack suite | Done |
 
 ## Architecture
 
@@ -80,7 +80,8 @@ The agent is assumed compromised, because injected text in case data can steer i
 | LLM02 Sensitive Information Disclosure | PII appears in logs or in deny messages | DLP redaction and generic deny errors | 4 |
 | ASI09 Human-Agent Trust Exploitation | Approver rubber-stamps a vague request | Approval CLI shows canonical decoded arguments, not the agent's summary | 3 |
 | Repudiation (STRIDE) | An insider deletes or edits audit lines | `prevHash` chain and signed checkpoints | 4 |
-| LLM10 Unbounded Consumption | Agent floods tool calls | Per-token rate limit (stretch goal) | 2 |
+| LLM10 Unbounded Consumption | Agent floods tool calls, or scrapes its case | Pre-auth and per-analyst GCRA limits, concurrency cap, denial lockout | 2.1 |
+| DNS-rebinding and HTTP surface | A web page in the analyst's browser rebinds a hostname to 127.0.0.1:8787, or a token travels in a URL | Host allow-list, Bearer header only, POST on `/mcp` only, body size cap | 2 |
 
 Out of scope, because the gateway cannot see these layers: LLM07 System Prompt Leakage, LLM08 Vector and Embedding Weaknesses, LLM09 Misinformation, ASI05 Unexpected Code Execution, ASI07 Insecure Inter-Agent Communication.
 
@@ -98,11 +99,12 @@ The repository lives at `D:\Projects\AegisMCP`. This is the planned layout; fold
 AegisMCP/
 ├─ CLAUDE.md                 # working rules for Claude Code sessions
 ├─ HANDOVER.md               # this file
-├─ package.json              # "type":"module", engines node>=20
+├─ package.json              # "type":"module", engines node>=22.12
 ├─ tsconfig.json             # strict, NodeNext, noUncheckedIndexedAccess, exactOptionalPropertyTypes
 ├─ vitest.config.ts
 ├─ .env.example              # paths to keys, never key material
-├─ .gitignore                # keys/, logs/, .env
+├─ .gitignore                # keys/, logs/, state/, .env
+├─ .github/workflows/ci.yml  # typecheck, tests, pin check, npm audit on Node 22 and 24
 ├─ policies/
 │  ├─ tools.policy.yaml      # tool -> tag, case-bearing argument paths, rate limits
 │  └─ manifest.lock.json     # pinned SHA-256 per tool (generated, committed, reviewed)
@@ -124,7 +126,7 @@ AegisMCP/
 │  └─ cli/                   # keygen, mint-agent-token, pin, approve, revoke, demo-agent, demo-hitl, verify-audit
 └─ tests/
    ├─ unit/
-   ├─ redteam/               # rugpull, idor-injection, param-pollution, hitl-replay-tamper, audit-tamper
+   ├─ redteam/               # one file per attack family, catalog.ts, coverage.test.ts, fuzz.test.ts
    └─ fixtures/
 ```
 
@@ -136,6 +138,13 @@ Newest first.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-11 | Every threat-model row maps to named red-team tests in `tests/redteam/catalog.ts`; `coverage.test.ts` reads the table from HANDOVER.md | A threat without an attack test, a renamed test or an uncatalogued file fails the build. |
+| 2026-12-11 | Property-based fuzzing with `fast-check`, seeded (20261211) | Invariants are checked over thousands of inputs, and a failure shrinks to a minimal, reproducible counterexample. |
+| 2026-12-11 | Each pipeline stage is fuzzed alone as well as end to end | A mutant that loosened scope to `startsWith` survived the end-to-end fuzz because Zod caught it first; only a stage-level property killed it. |
+| 2026-12-11 | Mutation spot-checks: break a control, confirm a test fails, restore from git | Proves the tests are load-bearing, not passing vacuously. |
+| 2026-12-11 | CI: actions pinned to commit SHAs, `permissions: contents: read`, `persist-credentials: false`, `npm ci --ignore-scripts`, `npm audit --audit-level=high` | A moved tag, a token left in the checkout or a dependency install hook cannot change what CI runs. |
+| 2026-12-11 | Node.js floor raised to 22.12 (`engines`); CI tests 22 and 24 | vitest 5.1 requires Node `^22.12.0`, `^24.0.0` or `>=26.0.0`, and Node 20 has been end-of-life since April 2026. |
+| 2026-12-11 | JSON-RPC batches stay accepted (SDK default); each call in a batch runs the full pipeline | A test shows a batch with one foreign read serves the own case and denies the foreign one. |
 | 2026-12-11 | Two redaction modes: `mask` for the agent (`GB…5432`, `…927`, `1984-**-**`), `remove` for the audit log (`[IBAN]`) | The agent keeps enough to tell values apart; the log keeps only that PII was present. |
 | 2026-12-11 | No unkeyed hashes of PII in the log | A 9-digit passport number hashed without a secret is reversed by trying all 10^9 values. |
 | 2026-12-11 | Detectors: key names, IBAN with mod-97, PAN with Luhn, passport and birth date only with a keyword | Checksums and context keep false positives off ids and booking timestamps. |
@@ -193,6 +202,37 @@ Newest first.
 ## Phase log
 
 Each phase gets one entry: what was built, how to verify it, and the review questions with model answers.
+
+### Phase 5: Vitest red-team attack suite (2026-12-11)
+
+**Threat:** drift between the threat model and the tests. Hand-written attacks cover only inputs someone thought of; a control with no test can be removed by a refactor without anything failing; a gateway that is not built on every push can merge a regression.
+
+**Control:**
+
+- **Attack catalog** (`tests/redteam/catalog.ts`): each threat-model row maps to named tests. `coverage.test.ts` parses the threat-model table in this file and fails if a threat has no attack, a catalogued test does not exist, or a red-team file is not catalogued.
+- **Property-based fuzzing** (`tests/redteam/fuzz.test.ts`, `fast-check`, seeded): random arguments never authorize anything but the exact own case, end to end and at the scope stage alone; unknown tool names are never trusted; canonical JSON ignores key order and round-trips; any valid IBAN in random text is redacted; any single-character edit to the audit log fails verification.
+- **New attacks:** ASCII smuggling end to end (new mock variant `smuggle`); HTTP surface (forged Host header, token in the query string, wrong method or path, path traversal, malformed JSON, JSON-RPC batch with a foreign read); lockout after 5 forged approvals.
+- **CI** (`.github/workflows/ci.yml`): typecheck, tests, pin check and `npm audit` on Node 22 and 24.
+
+**Built:** `tests/redteam/` `catalog.ts`, `coverage.test.ts`, `fuzz.test.ts`, `http-surface.test.ts`, `smuggling.test.ts`, a lockout test in `hitl.test.ts`; the `smuggle` variant in `src/mock-server/tools.ts`; `.github/workflows/ci.yml`; scripts `redteam` and `verify:phase5`. Tests: 248 passing, 97 of them red-team.
+
+**Verify:**
+
+```
+npm run verify:phase5     # typecheck + 248 tests + pin check + npm audit
+npm run redteam           # red-team suite only, one line per attack
+```
+
+**Findings during the build:**
+
+- **Equivalent mutant.** Changing the scope check to `value.startsWith(allowedCaseId)` passed the end-to-end fuzz: Zod's `^CUS-\d{5}$` rejected every near miss first. A property on `isRequestInScope` alone killed it, with the shrunk counterexample `"CUS-00482 "`. Each stage now has to hold without the stage before it.
+- **Disabling the `prevHash` link check** was caught by "editing a field and recomputing its hash breaks the next link".
+- **The SDK transport accepts JSON-RPC batches.** Each call still runs the full pipeline, so a foreign read inside a batch is denied.
+- **Node version.** vitest 5.1 needs Node 22.12 or later, so `engines` claimed `>=20` incorrectly; it is now `>=22.12`.
+
+**Known gaps:** no full mutation-testing run (for example Stryker); the spot-checks cover two controls. CI has not run yet: it runs once the repository is pushed to GitHub.
+
+**Review questions and model answers:** to be added after the review.
 
 ### Phase 4: PII redaction and hash-chained audit log (2026-12-11)
 
@@ -431,7 +471,7 @@ npm run pin:check:shadow       # exits 1: UNPINNED export_customer_records
 | `npm install` | Install dependencies |
 | `npm run typecheck` | `tsc --noEmit` in strict mode |
 | `npm test` | All vitest suites |
-| `npm run mock-server` | Run the mock upstream on stdio (`MOCK_VARIANT` = `clean`, `rugpull` or `shadow`) |
+| `npm run mock-server` | Run the mock upstream on stdio (`MOCK_VARIANT` = `clean`, `rugpull`, `shadow`, `leaky` or `smuggle`) |
 | `npm run pin` | Print tool definitions for review and rewrite `policies/manifest.lock.json` |
 | `npm run pin:check` | Verify the live upstream against the lock; exit 1 on an integrity violation |
 | `npm run pin:check:rugpull` / `pin:check:shadow` | Demonstrate detection of each attack |
@@ -448,6 +488,8 @@ npm run pin:check:shadow       # exits 1: UNPINNED export_customer_records
 | `npm run verify:phase3` | Typecheck, tests and pin check together |
 | `npm run verify-audit` | Verify the audit hash chain and signed checkpoints; exit 1 on any break (`-- --log <p> --checkpoints <p>` for copies) |
 | `npm run verify:phase4` | Typecheck, tests and pin check together |
+| `npm run redteam` | Red-team suite only, verbose: one line per attack |
+| `npm run verify:phase5` | Typecheck, tests, pin check and `npm audit --audit-level=high` |
 
 Environment variables (see `.env.example`; `.env` is loaded if present):
 
@@ -467,7 +509,7 @@ Environment variables (see `.env.example`; `.env` is loaded if present):
 | `AEGIS_AUDIT_CHECKPOINT_PATH` | `logs/audit.checkpoints.jsonl` |
 | `AEGIS_AUDIT_SIGNER_PRIVATE_KEY_PATH` / `_PUBLIC_KEY_PATH` | `keys/audit-signer.key.pem` / `keys/audit-signer.pub.pem` |
 | `AEGIS_AUDIT_CHECKPOINT_EVERY` | `50` |
-| `MOCK_VARIANT` | `clean` (also `rugpull`, `shadow`, `leaky`) |
+| `MOCK_VARIANT` | `clean` (also `rugpull`, `shadow`, `leaky`, `smuggle`) |
 
 Keys: `keys/{agent-issuer,hitl-approver,audit-signer}.{key,pub}.pem`, generated by `npm run keygen`, never committed. The gateway loads the `agent-issuer` and `hitl-approver` public keys and the `audit-signer` keypair.
 

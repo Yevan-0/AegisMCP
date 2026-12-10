@@ -1,10 +1,10 @@
 # AegisMCP — Build Record & Handover
 
-As of 2026-12-10. Shared copy: [AegisMCP — Build Record & Handover](https://claude.ai/artifact/GSjDwiiryxQj5VSXwbnh9D). This file is the source of truth; keep the shared copy in step with it.
+As of 2026-12-11. Shared copy: [AegisMCP — Build Record & Handover](https://claude.ai/artifact/GSjDwiiryxQj5VSXwbnh9D). This file is the source of truth; keep the shared copy in step with it.
 
 ## Overview
 
-AegisMCP is a zero-trust MCP security gateway and human-in-the-loop (HITL) approval proxy. It sits between an AI investigation agent and a FinCrime (KYC/AML) MCP server and enforces policy on every tool call. Phases 0 to 2 are complete: the design, the mock FinCrime MCP server, manifest pinning, and the gateway with JWT case-scoped ABAC. Write tools are denied until the Phase 3 approval gate exists.
+AegisMCP is a zero-trust MCP security gateway and human-in-the-loop (HITL) approval proxy. It sits between an AI investigation agent and a FinCrime (KYC/AML) MCP server and enforces policy on every tool call. Phases 0 to 2.1 are complete: the design, the mock FinCrime MCP server, manifest pinning, the gateway with JWT case-scoped ABAC, and rate limiting with a denial lockout. Write tools are denied until the Phase 3 approval gate exists.
 
 The gateway enforces five controls:
 
@@ -21,6 +21,7 @@ Stack: TypeScript (strict), Node.js 20+, `@modelcontextprotocol/sdk`, `zod`, `jo
 | 0 | Repository structure and threat model | Done |
 | 1 | Mock FinCrime MCP server and manifest pinning | Done |
 | 2 | Gateway proxy, Zod validation, JWT case-scoped ABAC | Done |
+| 2.1 | Rate limiting and denial lockout (LLM10) | Done |
 | 3 | HITL approval queue and CLI approval script | Not started |
 | 4 | PII redaction and hash-chained audit log | Not started |
 | 5 | Vitest red-team attack suite | Not started |
@@ -134,6 +135,15 @@ Newest first.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-11 | GCRA for all rate limits, written in-house (about 20 lines) instead of a library | One timestamp per key, exact retry times, and a pure function that tests drive with a fake clock. |
+| 2026-12-11 | Per-analyst quota keyed by `analyst_id`, not by token | A fresh token must not reset the quota or lift a lockout. |
+| 2026-12-11 | Pre-auth limit per client address runs before JWT verification | A bad-token flood is refused before it costs signature checks. |
+| 2026-12-11 | Calls cost units by tag, and the throttle runs before the pipeline | Reads of customer data drain the quota faster, and denied probes are not free. |
+| 2026-12-11 | `tools/list` is charged one unit | Each agent `tools/list` re-verifies the upstream; uncharged, it would amplify load. |
+| 2026-12-11 | Lockout: 5 `CASE_SCOPE_VIOLATION` in 10 minutes locks the analyst for 15 minutes | Repeated attempts to leave the case indicate prompt injection. Accepted trade-off: one poisoned note can pause a real analyst. |
+| 2026-12-11 | Rate, concurrency and lockout denials all show the agent `RATE_LIMITED` with a retry time | The agent learns when to retry, not which behaviour tripped detection. |
+| 2026-12-11 | Only `Retry-After` (RFC 9110) is sent; the IETF `RateLimit` headers are not | They are still an Internet-Draft (draft-12, November 2026). |
+| 2026-12-11 | Limits live in the policy YAML, and a tool cost above the burst fails to load | Limits are reviewed like code, and no tool can be silently unusable. |
 | 2026-12-10 | The gateway owns its argument schemas (`src/validation/tool-args.ts`) and ignores the upstream's `inputSchema` for enforcement | The upstream is semi-trusted and its schema is looser (`search_transactions` accepts no `customer_id`). |
 | 2026-12-10 | `case_argument` per tool in the policy; mandatory for `READ_PII` and `WRITE_CRITICAL`, forbidden for `READ_PUBLIC` | Case scope is declared next to the tag, and the policy fails to load if a sensitive tool lacks it. |
 | 2026-12-10 | Response scope check blocks the whole result if any other `CUS-` id appears | Filtering a result risks leaking the rest of a record; blocking fails safe. |
@@ -163,6 +173,52 @@ Newest first.
 ## Phase log
 
 Each phase gets one entry: what was built, how to verify it, and the review questions with model answers.
+
+### Phase 2.1: Rate limiting and denial lockout (2026-12-11)
+
+**Threat:** unbounded consumption (LLM10). A prompt-injected agent loops tool calls to scrape its case, hammer the upstream, or probe the gateway. Every agent `tools/list` triggers an upstream re-verification, so spamming it amplifies load upstream. Requests with bad tokens still cost an Ed25519 verification each. Repeated attempts to leave the case are a sign of injection in progress.
+
+**Control:**
+
+- **GCRA** (Generic Cell Rate Algorithm): one timestamp per key, a defined burst, and an exact retry time. Fixed windows allow double bursts at window edges; sliding-window logs cost memory per request.
+- **Pre-authentication layer**, per client address: 120 requests per minute, burst 30. Over the limit returns HTTP 429 with `Retry-After` before any signature check.
+- **Per-analyst layer**, keyed by `analyst_id` (not the token, so a fresh token does not reset it): 60 units per minute, burst 20. Costs: `READ_PUBLIC` 1, `READ_PII` 2, `WRITE_CRITICAL` 5, unknown tool 5, `tools/list` 1. The throttle runs before the pipeline, so calls the pipeline denies still spend budget.
+- **Concurrency cap:** 3 in-flight calls per analyst.
+- **Lockout:** 5 `CASE_SCOPE_VIOLATION` denials within 10 minutes lock the analyst for 15 minutes; a fresh token does not lift it.
+- **Generic signals:** the agent sees `RATE_LIMITED` with "Retry after Ns" for rate, concurrency and lockout alike. The log records which one.
+- Limits live in `policies/tools.policy.yaml` under `rate_limits`, validated by Zod. A cost above the burst fails to load, because that tool could never be called.
+
+**Built:**
+
+- `src/ratelimit/gcra.ts`: the pure GCRA function.
+- `src/ratelimit/keyed-gcra.ts`: per-key state in a bounded Map; idle keys evicted first, then least recently used.
+- `src/ratelimit/concurrency.ts`: in-flight cap with an idempotent release.
+- `src/ratelimit/lockout.ts`: sliding-window denial counter and lock.
+- `src/ratelimit/throttle.ts`: combines the four with an injected clock.
+- `src/policy/schema.ts`: required `rate_limits` block.
+- `src/gateway/server.ts`: stage 0 pre-auth check; per-analyst admission on `tools/list` and `tools/call`; lockout fed by request-side denials.
+- `src/cli/demo-agent.ts`: honours "Retry after" once, then runs a 15-read scraping loop.
+- Tests: 149 passing. New `tests/unit/ratelimit.test.ts` and `tests/redteam/rate-limit.test.ts` (burst cut-off and refill, fresh token, denied calls spend budget, `tools/list` charged, bad-token flood gets 429 after 30 with exactly 30 signature checks, concurrency cap, lockout and expiry, other codes not counted). The test harness uses a fake clock and generous limits for suites not about rate limiting.
+
+**Verify:**
+
+```
+npm run verify:phase2                            # typecheck + 149 tests + pin check
+npm run gateway                                  # terminal 1
+npm run demo-agent -- --token $(npm run -s mint-token -- --case CUS-00482)   # terminal 2
+```
+
+The demo shows the same verdicts as Phase 2. The shadow-tool step first gets "rate limited, backing off 2s" and retries. The final scraping loop reports "15 rapid reads: 0 allowed, 15 RATE_LIMITED", because the burst is already spent.
+
+**Findings during the build:**
+
+- The 8-step demo costs 22 units, more than the 20-unit burst, so the defaults are tight for an agent that bursts. That is intended: a real investigation step is a few calls, not dozens.
+- Limits are per gateway process. With N replicas the effective limit is N times larger; the upgrade path is Redis with an atomic GCRA script.
+- Only a rate refusal leaves GCRA state unchanged; a pipeline denial is charged before the pipeline runs.
+
+**Known gaps:** the pre-auth key is the socket address, so clients behind one proxy share a bucket, and a proxy-aware key needs a trusted `X-Forwarded-For` setup. A lockout is in memory and is lifted by a gateway restart. There is no operator command to lift a lockout early.
+
+**Review questions and model answers:** to be added after the review.
 
 ### Phase 2: Gateway proxy, Zod validation and JWT case-scoped ABAC (2026-12-10)
 

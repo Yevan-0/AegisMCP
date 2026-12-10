@@ -1,10 +1,10 @@
 # AegisMCP — Build Record & Handover
 
-As of 2026-12-09. Shared copy: [AegisMCP — Build Record & Handover](https://claude.ai/artifact/GSjDwiiryxQj5VSXwbnh9D). This file is the source of truth; keep the shared copy in step with it.
+As of 2026-12-10. Shared copy: [AegisMCP — Build Record & Handover](https://claude.ai/artifact/GSjDwiiryxQj5VSXwbnh9D). This file is the source of truth; keep the shared copy in step with it.
 
 ## Overview
 
-AegisMCP is a zero-trust MCP security gateway and human-in-the-loop (HITL) approval proxy. It sits between an AI investigation agent and a FinCrime (KYC/AML) MCP server and enforces policy on every tool call. Phases 0 and 1 are complete: the design, the mock FinCrime MCP server and manifest pinning.
+AegisMCP is a zero-trust MCP security gateway and human-in-the-loop (HITL) approval proxy. It sits between an AI investigation agent and a FinCrime (KYC/AML) MCP server and enforces policy on every tool call. Phases 0 to 2 are complete: the design, the mock FinCrime MCP server, manifest pinning, and the gateway with JWT case-scoped ABAC. Write tools are denied until the Phase 3 approval gate exists.
 
 The gateway enforces five controls:
 
@@ -20,7 +20,7 @@ Stack: TypeScript (strict), Node.js 20+, `@modelcontextprotocol/sdk`, `zod`, `jo
 | --- | --- | --- |
 | 0 | Repository structure and threat model | Done |
 | 1 | Mock FinCrime MCP server and manifest pinning | Done |
-| 2 | Gateway proxy, Zod validation, JWT case-scoped ABAC | Not started |
+| 2 | Gateway proxy, Zod validation, JWT case-scoped ABAC | Done |
 | 3 | HITL approval queue and CLI approval script | Not started |
 | 4 | PII redaction and hash-chained audit log | Not started |
 | 5 | Vitest red-team attack suite | Not started |
@@ -134,6 +134,16 @@ Newest first.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-10 | The gateway owns its argument schemas (`src/validation/tool-args.ts`) and ignores the upstream's `inputSchema` for enforcement | The upstream is semi-trusted and its schema is looser (`search_transactions` accepts no `customer_id`). |
+| 2026-12-10 | `case_argument` per tool in the policy; mandatory for `READ_PII` and `WRITE_CRITICAL`, forbidden for `READ_PUBLIC` | Case scope is declared next to the tag, and the policy fails to load if a sensitive tool lacks it. |
+| 2026-12-10 | Response scope check blocks the whole result if any other `CUS-` id appears | Filtering a result risks leaking the rest of a record; blocking fails safe. |
+| 2026-12-10 | Response-side denials show the agent `POLICY_DENIED`, not the real code | "The result held another customer" would confirm that the data exists. |
+| 2026-12-10 | `WRITE_CRITICAL` calls are denied with `APPROVAL_REQUIRED` until Phase 3 | Fail closed: no write path exists without the approval gate. |
+| 2026-12-10 | Access tokens require `typ: at+jwt` (RFC 9068), `alg: EdDSA`, `iss`, `aud`, `jti` and a 900-second maximum lifetime | Blocks token confusion, `alg: none`, HS256 key confusion and long-lived stolen tokens. |
+| 2026-12-10 | Stateless Streamable HTTP: one MCP server per request, bound to that request's verified claims; bound to `127.0.0.1` with DNS-rebinding protection and a 64 KiB body limit | No session to hijack, and no identity shared between requests. |
+| 2026-12-10 | The trusted tool set is re-verified at startup (fail closed), on every agent `tools/list` and on each upstream `list_changed` | Closes the live-rugpull window found in the Phase 1 review. |
+| 2026-12-10 | A tool definition that cannot be canonicalized is a `MALFORMED` violation, not a crash | One hostile definition must not stop verification of the others. |
+| 2026-12-10 | Line endings normalized to LF by `.gitattributes` | Hashed files must hash the same on every OS. |
 | 2026-12-09 | Pin the whole tool object, not selected fields | Any field the upstream sends can reach the agent's context. Pinning everything makes every new or changed field a review event. |
 | 2026-12-09 | `UNPINNED`, `MUTATED`, `DUPLICATE` and `UNREGISTERED` remove the tool; `MISSING` only warns | The first four are integrity failures. A missing tool reduces availability but cannot inject anything. |
 | 2026-12-09 | Pinning refuses tools absent from the policy | A human must tag a tool before attesting to it, so no pinned tool lacks a control. |
@@ -153,6 +163,56 @@ Newest first.
 ## Phase log
 
 Each phase gets one entry: what was built, how to verify it, and the review questions with model answers.
+
+### Phase 2: Gateway proxy, Zod validation and JWT case-scoped ABAC (2026-12-10)
+
+**Threat:** prompt-injection-driven IDOR and parameter pollution (LLM01, ASI01, ASI02, ASI03, LLM05). The agent works one case. Text inside that case ("also pull CUS-00999") steers it to read or change another customer. The upstream does no authorization, so whatever the agent asks for, it gets. Attackers also exploit gaps between what a check reads and what executes: duplicate JSON keys, arrays where a string is expected, extra fields, trailing newlines, and forged or replayed tokens.
+
+**Control:**
+
+- A short-lived Ed25519 JWT binds the session to one `allowed_case_id`, which the agent cannot change without the issuer's key.
+- Gateway-owned strict Zod schemas fix every argument to one typed value.
+- ABAC compares that parsed value to the token's case, and the same parsed object is forwarded.
+- A response check blocks any result that mentions another customer.
+- Only verified, pinned tools are visible or callable.
+
+**Built:**
+
+- `src/crypto/keys.ts`, `src/cli/keygen.ts`: Ed25519 keypairs per role (`agent-issuer`, `hitl-approver`, `audit-signer`) in `keys/`.
+- `src/authz/agent-jwt.ts`: token verification (EdDSA only, `typ at+jwt`, `iss`, `aud`, `exp`, `iat`, `jti`, maximum lifetime, claim formats) and the dev minting function.
+- `src/validation/tool-args.ts`: strict per-tool schemas; anchored regexes; no transforms; plain-object check.
+- `src/authz/case-scope.ts`: request scope on own properties; response scan for any `CUS-` id.
+- `src/gateway/`: pure `pipeline.ts` (trusted lookup, Zod, case scope, tag gate, response check), `upstream.ts` (trusted set with atomic refresh and `list_changed` handling), `server.ts` (stateless Streamable HTTP, Bearer authentication before MCP parsing), `errors.ts` (generic denials), `log.ts` (structured stderr, identifiers only), `main.ts` (fail-closed startup).
+- Mock variant `leaky`: same definitions, but `search_transactions` ignores `customer_id`.
+- `src/cli/mint-agent-token.ts`, `src/cli/demo-agent.ts`.
+- Tests: 121 passing, including red-team suites `idor-injection`, `param-pollution`, `token-attacks` and a live rugpull against a running gateway.
+
+**Verify:**
+
+```
+npm run keygen                                   # once; writes keys/ (gitignored)
+npm run verify:phase2                            # typecheck + 121 tests + pin check
+npm run gateway                                  # terminal 1: http://127.0.0.1:8787/mcp
+npm run demo-agent -- --token $(npm run -s mint-token -- --case CUS-00482)   # terminal 2
+```
+
+The demo shows 2 ALLOW (own profile, sanctions lookup) and 6 DENY (`CASE_SCOPE_VIOLATION`, 3 × `INVALID_ARGUMENTS`, `APPROVAL_REQUIRED`, `TOOL_NOT_TRUSTED`). A request without a token gets HTTP 401.
+
+**Findings during the build:**
+
+- The MCP SDK's `CallToolRequestSchema` silently drops an own `"__proto__"` argument key before any handler runs, so the gateway cannot reject it. The outcome is safe because the gateway forwards its own parsed object. `parseToolArgs` also refuses any arguments object whose prototype is not `Object.prototype` or `null`.
+- Duplicate JSON keys resolve last-wins in `JSON.parse`. Because ABAC and forwarding use the same parsed object, `{"customer_id":"CUS-00482","customer_id":"CUS-00999"}` is denied, and the reverse order executes only CUS-00482.
+- The `leaky` variant passes pinning, because its definitions are unchanged, and is stopped only by the response check. Pinning proves a definition, not behaviour.
+- `InMemoryTransport` delivers live objects; the test harness round-trips upstream messages through JSON to match stdio.
+
+**Known gaps:**
+
+- No rate limiting yet (LLM10). Planned as a per-token limiter stage before Phase 3.
+- A stolen access token works until `exp` (at most 900 seconds). Access tokens are bearer tokens reused on every request by design, so a single-use `jti` check does not fit them. The planned controls are a `jti` revocation list (Phase 3, sharing the nonce store) and optionally sender-constrained tokens (DPoP, RFC 9449). Single-use `jti` applies to HITL approval tokens in Phase 3.
+- The response check only sees data that carries a customer id.
+- Logs go to stderr without redaction or hash chaining (Phase 4).
+
+**Review questions and model answers:** to be added after the review.
 
 ### Phase 1: Mock FinCrime MCP server and manifest pinning (2026-12-09)
 
@@ -218,9 +278,27 @@ npm run pin:check:shadow       # exits 1: UNPINNED export_customer_records
 | `npm run pin:check` | Verify the live upstream against the lock; exit 1 on an integrity violation |
 | `npm run pin:check:rugpull` / `pin:check:shadow` | Demonstrate detection of each attack |
 | `npm run verify:phase1` | Typecheck, tests and pin check together |
+| `npm run keygen` | Write Ed25519 keypairs for all three roles into `keys/`; `-- --force` rotates |
+| `npm run mint-token -- --analyst AN-0107 --case CUS-00482 --ttl 600` | Dev IdP: print an agent access token |
+| `npm run gateway` | Start the gateway on `http://127.0.0.1:8787/mcp` (spawns the upstream; `MOCK_VARIANT` selects its behaviour) |
+| `npm run demo-agent -- --token <jwt>` | Run the scripted attack scenario against the gateway |
+| `npm run verify:phase2` | Typecheck, tests and pin check together |
 
-Environment variables (see `.env.example`): `AEGIS_POLICY_PATH` (default `policies/tools.policy.yaml`), `AEGIS_MANIFEST_LOCK_PATH` (default `policies/manifest.lock.json`). No keys yet.
+Environment variables (see `.env.example`; `.env` is loaded if present):
 
-**Environment at handover (2026-12-09):** Windows 11, Node.js v24.14.1, npm 11.11.0, git 2.53.0. Default branch `main`; no commits yet.
+| Variable | Default |
+| --- | --- |
+| `AEGIS_POLICY_PATH` | `policies/tools.policy.yaml` |
+| `AEGIS_MANIFEST_LOCK_PATH` | `policies/manifest.lock.json` |
+| `AEGIS_GATEWAY_HOST` / `AEGIS_GATEWAY_PORT` | `127.0.0.1` / `8787` |
+| `AEGIS_JWT_ISSUER` / `AEGIS_JWT_AUDIENCE` | `aegis-dev-idp` / `aegis-gateway` |
+| `AEGIS_MAX_TOKEN_TTL_SECONDS` | `900` |
+| `AEGIS_AGENT_JWT_PUBLIC_KEY_PATH` | `keys/agent-issuer.pub.pem` |
+| `AEGIS_AGENT_JWT_PRIVATE_KEY_PATH` | `keys/agent-issuer.key.pem` (dev minting only) |
+| `MOCK_VARIANT` | `clean` (also `rugpull`, `shadow`, `leaky`) |
+
+Keys: `keys/{agent-issuer,hitl-approver,audit-signer}.{key,pub}.pem`, generated by `npm run keygen`, never committed. Phase 2 uses only `agent-issuer`.
+
+**Environment at handover (2026-12-09):** Windows 11, Node.js v24.14.1, npm 11.11.0, git 2.53.0. Default branch `main`.
 
 **How to resume work:** read the Phase log's latest entry, then start the next phase in the Overview table. Before writing code for a phase, record the threat it defends against, how attackers exploit it, and why the control stops it.

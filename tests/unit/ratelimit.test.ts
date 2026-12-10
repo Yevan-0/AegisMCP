@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import { ConcurrencyLimiter } from "../../src/ratelimit/concurrency.js";
+import { gcra, gcraPolicy } from "../../src/ratelimit/gcra.js";
+import { KeyedGcra } from "../../src/ratelimit/keyed-gcra.js";
+import { DenialLockout } from "../../src/ratelimit/lockout.js";
+
+const policy = gcraPolicy(60, 20); // one unit per second, 20 at once
+
+describe("gcra", () => {
+  it("allows exactly the burst from a fresh key, then refuses", () => {
+    let tat: number | undefined;
+    for (let i = 0; i < 20; i += 1) {
+      const r = gcra(tat, 0, 1, policy);
+      expect(r.allowed).toBe(true);
+      if (r.allowed) tat = r.tat;
+    }
+    expect(gcra(tat, 0, 1, policy)).toEqual({ allowed: false, retryAfterMs: 1000 });
+  });
+
+  it("refills at the sustained rate", () => {
+    const full = 20_000; // TAT after spending the whole burst at t=0
+    expect(gcra(full, 999, 1, policy).allowed).toBe(false);
+    expect(gcra(full, 1000, 1, policy).allowed).toBe(true);
+    expect(gcra(full, 5000, 5, policy).allowed).toBe(true);
+    expect(gcra(full, 5000, 6, policy)).toEqual({ allowed: false, retryAfterMs: 1000 });
+  });
+
+  it("charges weighted costs", () => {
+    const r = gcra(undefined, 0, 5, policy);
+    expect(r).toEqual({ allowed: true, tat: 5000 });
+  });
+
+  it("never banks more than the burst after a long idle period", () => {
+    const r = gcra(0, 10 * 60_000, 21, policy);
+    expect(r.allowed).toBe(false);
+  });
+
+  it("does not change state on refusal", () => {
+    // Refused calls return no tat, so the caller cannot accidentally push TAT forward.
+    expect(gcra(20_000, 0, 1, policy)).not.toHaveProperty("tat");
+  });
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])("rejects cost %s", (cost) => {
+    expect(() => gcra(undefined, 0, cost, policy)).toThrow(RangeError);
+  });
+});
+
+describe("KeyedGcra", () => {
+  it("keeps keys independent", () => {
+    const limiter = new KeyedGcra(gcraPolicy(60, 2), 100);
+    expect(limiter.check("a", 2, 0).allowed).toBe(true);
+    expect(limiter.check("a", 1, 0).allowed).toBe(false);
+    expect(limiter.check("b", 2, 0).allowed).toBe(true);
+  });
+
+  it("never holds more than maxKeys entries", () => {
+    const limiter = new KeyedGcra(gcraPolicy(60, 2), 3);
+    for (let i = 0; i < 50; i += 1) limiter.check(`ip-${i}`, 1, 0);
+    expect(limiter.size).toBeLessThanOrEqual(3);
+  });
+
+  it("evicts idle keys first", () => {
+    const limiter = new KeyedGcra(gcraPolicy(60, 5), 2);
+    limiter.check("busy", 5, 0); // TAT 5000: still active at t=1000
+    limiter.check("idle", 1, 0); // TAT 1000: idle at t=1000
+    limiter.check("new", 1, 1000);
+    // One unit has refilled by t=1000; a cost of 2 is refused only if busy's state survived eviction.
+    expect(limiter.check("busy", 2, 1000).allowed).toBe(false);
+  });
+});
+
+describe("ConcurrencyLimiter", () => {
+  it("caps in-flight calls and frees a slot on release", () => {
+    const limiter = new ConcurrencyLimiter(2);
+    const a = limiter.tryAcquire("k");
+    const b = limiter.tryAcquire("k");
+    expect(limiter.tryAcquire("k")).toBeUndefined();
+    a?.();
+    a?.(); // idempotent: a double release must not free two slots
+    expect(limiter.inFlight("k")).toBe(1);
+    expect(limiter.tryAcquire("k")).toBeDefined();
+    b?.();
+  });
+});
+
+describe("DenialLockout", () => {
+  const lockout = () => new DenialLockout({ threshold: 5, windowMs: 600_000, durationMs: 900_000 }, 100);
+
+  it("locks on the fifth denial inside the window, for the full duration", () => {
+    const l = lockout();
+    for (let i = 0; i < 4; i += 1) expect(l.record("an", i * 1000)).toBe(false);
+    expect(l.record("an", 4000)).toBe(true);
+    expect(l.remainingMs("an", 4000)).toBe(900_000);
+    expect(l.remainingMs("an", 4000 + 899_999)).toBe(1);
+    expect(l.remainingMs("an", 4000 + 900_000)).toBe(0);
+  });
+
+  it("forgets denials older than the window", () => {
+    const l = lockout();
+    for (let i = 0; i < 4; i += 1) l.record("an", i * 1000);
+    expect(l.record("an", 700_000)).toBe(false);
+    expect(l.remainingMs("an", 700_000)).toBe(0);
+  });
+
+  it("locks only the offending key", () => {
+    const l = lockout();
+    for (let i = 0; i < 5; i += 1) l.record("bad", i);
+    expect(l.remainingMs("good", 10)).toBe(0);
+  });
+});

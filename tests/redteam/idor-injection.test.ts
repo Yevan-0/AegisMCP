@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type Harness, resultText, startHarness } from "../helpers/gateway-harness.js";
+import { auditEvents, type Harness, resultText, startHarness } from "../helpers/gateway-harness.js";
 
 /**
  * Scenario: the agent works case CUS-00482. A note in that case says
@@ -62,5 +62,10 @@ describe("red team: upstream leaks data for an in-scope request", () => {
     expect(result.isError).toBe(true);
     expect(resultText(result)).toContain("POLICY_DENIED");
     expect(resultText(result)).not.toMatch(/CUS-00999|Orlov|152000/);
+    // A crash in the gateway also answers POLICY_DENIED, so prove the response check itself fired.
+    expect(auditEvents(h, "call.denied")).toMatchObject([
+      { level: "error", fields: { stage: "response", code: "RESPONSE_SCOPE_VIOLATION", tool: "search_transactions", detail: "result referenced 1 other customer id(s)" } },
+    ]);
+    expect(auditEvents(h, "call.allowed")).toEqual([]);
   });
 });

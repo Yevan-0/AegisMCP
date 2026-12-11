@@ -95,6 +95,22 @@ describe("red team: HTTP surface of the gateway", () => {
     }
   });
 
+  it.each<[string, (token: string) => Record<string, string>]>([
+    ["no Authorization header", () => ({})],
+    ["another scheme", () => ({ authorization: "Basic dXNlcjpwYXNz" })],
+    ["a Bearer token after another scheme", (t) => ({ authorization: `Basic x, Bearer ${t}` })],
+    ["trailing text after the token", (t) => ({ authorization: `Bearer ${t} extra` })],
+  ])("%s gets 401, even when a valid token is embedded", async (_label, headersFor) => {
+    const h = await startHarness();
+    try {
+      const res = await send(h.url, { headers: headersFor(await h.mint()), body: LIST });
+      expect(res.status).toBe(401);
+      expect(JSON.parse(res.body)).toEqual({ error: "invalid_token" });
+    } finally {
+      await h.close();
+    }
+  });
+
   it("a malformed JSON body is rejected without reaching a tool", async () => {
     const h = await startHarness();
     try {

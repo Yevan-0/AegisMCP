@@ -25,6 +25,7 @@ Stack: TypeScript (strict), Node.js 20+, `@modelcontextprotocol/sdk`, `zod`, `jo
 | 3 | HITL approval queue and CLI approval script | Done |
 | 4 | PII redaction and hash-chained audit log | Done |
 | 5 | Vitest red-team attack suite | Done |
+| 5.1 | Mutation testing and response-filter fixes | Done |
 
 ## Architecture
 
@@ -102,6 +103,7 @@ AegisMCP/
 ├─ package.json              # "type":"module", engines node>=22.12
 ├─ tsconfig.json             # strict, NodeNext, noUncheckedIndexedAccess, exactOptionalPropertyTypes
 ├─ vitest.config.ts
+├─ stryker.config.json       # mutation testing; reports/ and .stryker-tmp/ are gitignored
 ├─ .env.example              # paths to keys, never key material
 ├─ .gitignore                # keys/, logs/, state/, .env
 ├─ .github/workflows/ci.yml  # typecheck, tests, pin check, npm audit on Node 22 and 24
@@ -138,6 +140,11 @@ Newest first.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-11 | The response scope check reads the result both as sent and decoded, and runs again after DLP | DLP resolves JSON escapes and strips invisible characters, so an id hidden either way appeared only after the check. |
+| 2026-12-11 | Tool results are rebuilt from known fields; `_meta`, annotations and unknown fields are dropped | Those fields reached the agent without passing through DLP (default deny). |
+| 2026-12-11 | The audit log records DLP findings as a list of `{kind, count}` | The log redacts by key name, so `{"PASSPORT": 1}` was written as `"[PASSPORT]"` and the count was lost. |
+| 2026-12-11 | Tests of a generic denial also assert the audit entry | A gateway crash shows the agent the same `POLICY_DENIED`, so a test that reads only the reply can pass with the control removed. |
+| 2026-12-11 | StrykerJS mutation testing (`npm run mutate`), run by hand and not in CI | A full run takes about 25 minutes. |
 | 2026-12-11 | Every threat-model row maps to named red-team tests in `tests/redteam/catalog.ts`; `coverage.test.ts` reads the table from HANDOVER.md | A threat without an attack test, a renamed test or an uncatalogued file fails the build. |
 | 2026-12-11 | Property-based fuzzing with `fast-check`, seeded (20261211) | Invariants are checked over thousands of inputs, and a failure shrinks to a minimal, reproducible counterexample. |
 | 2026-12-11 | Each pipeline stage is fuzzed alone as well as end to end | A mutant that loosened scope to `startsWith` survived the end-to-end fuzz because Zod caught it first; only a stage-level property killed it. |
@@ -203,6 +210,49 @@ Newest first.
 
 Each phase gets one entry: what was built, how to verify it, and the review questions with model answers.
 
+### Phase 5.1: Mutation testing and response-filter fixes (2026-12-11)
+
+**Threat:** tests that pass whether or not the control works. The first full mutation run left 405 surviving mutants and 150 that no test reached. Separately, a compromised upstream could get another customer's id past the response check by hiding it: `{"customer":"\u0043US-00999"}` passed the check, then DLP parsed the JSON and handed the agent `CUS-00999`.
+
+**Control:**
+
+- **Mutation testing** (StrykerJS, `stryker.config.json`): breaks the code one small change at a time and reports every change no test notices.
+- **Decoded scope check** (`src/authz/case-scope.ts`): also reads the result with `\uXXXX` escapes resolved, invisible characters removed and fullwidth digits normalized. `src/gateway/server.ts` runs it again after DLP, on exactly what the agent receives.
+- **Known fields only** (`src/dlp/response.ts`): `_meta`, annotations and unknown fields are dropped; resource `uri` and `mimeType` are masked.
+- **Readable DLP counts:** `call.allowed` logs `[{"kind": "PASSPORT", "count": 1}]`.
+
+**Built:** the three fixes above; `auditEvents` in the test harness; new `hitl-gate`, `gateway-audit`, `upstream` and `files` unit suites; more cases in the existing suites. Tests: 439 passing, 112 of them red-team.
+
+| Mutation score | Before | After |
+| --- | --- | --- |
+| All code | 71.20% | 93.15% |
+| Code the tests reach | 77.21% | 93.54% |
+
+The "After" run tested the source from before the fixes. A separate run of the three fixed files scored 91.94%; the two combined put the current code at about 92.8%. Timeouts count as caught and rose from 14 to 74, some possibly because other tests ran at the same time; if all 60 extra were false, the full-run score would be about 90%.
+
+**Verify:**
+
+```
+npm run verify:phase5     # typecheck + 439 tests + pin check + npm audit
+npm run mutate            # about 25 minutes; report in reports/mutation/index.html
+```
+
+**Findings during the build:**
+
+- **Failing closed hid a dead control.** With the response check disabled, the next line crashed and the crash handler answered `POLICY_DENIED`, so the leaky-upstream test still passed. It now asserts `RESPONSE_SCOPE_VIOLATION` in the audit log.
+- **Overlapping layers hide each other.** Replay is stopped by the binding, the nonce and the queue; removing one went unnoticed end to end. Each is now tested alone in `hitl-gate.test.ts`.
+- **The new tests fail on the old code:** 12 failures across the three bugs.
+- **Stryker and TypeScript 7:** Stryker's tsconfig rewriter needs the JavaScript compiler API, which TypeScript 7 does not have. `tsconfigFile` points at a file that does not exist, which skips that step.
+
+**Known gaps:**
+
+- No test fails if the post-DLP scope check is removed: the pre-DLP check catches every test case first.
+- An upstream that encodes an id some other way (base64, spelled out) still passes the scope check.
+- Untested: overlapping PII matches and parts of the IBAN and card checks in `detectors.ts`; pagination and the restricted child environment in `upstream-tools.ts`.
+- Stryker brought in 5 moderate `npm audit` advisories (`qs`, `minimatch`), in dev dependencies only. CI fails only on high or above.
+
+**Review questions and model answers:** to be added after the review.
+
 ### Phase 5: Vitest red-team attack suite (2026-12-11)
 
 **Threat:** drift between the threat model and the tests. Hand-written attacks cover only inputs someone thought of; a control with no test can be removed by a refactor without anything failing; a gateway that is not built on every push can merge a regression.
@@ -230,7 +280,7 @@ npm run redteam           # red-team suite only, one line per attack
 - **The SDK transport accepts JSON-RPC batches.** Each call still runs the full pipeline, so a foreign read inside a batch is denied.
 - **Node version.** vitest 5.1 needs Node 22.12 or later, so `engines` claimed `>=20` incorrectly; it is now `>=22.12`.
 
-**Known gaps:** no full mutation-testing run (for example Stryker); the spot-checks cover two controls. CI has not run yet: it runs once the repository is pushed to GitHub.
+**Known gaps:** no full mutation-testing run (closed in Phase 5.1). CI has not run yet: it runs once the repository is pushed to GitHub.
 
 **Review questions and model answers:** to be added after the review.
 
@@ -490,6 +540,7 @@ npm run pin:check:shadow       # exits 1: UNPINNED export_customer_records
 | `npm run verify:phase4` | Typecheck, tests and pin check together |
 | `npm run redteam` | Red-team suite only, verbose: one line per attack |
 | `npm run verify:phase5` | Typecheck, tests, pin check and `npm audit --audit-level=high` |
+| `npm run mutate` | Full mutation-testing run, about 25 minutes; report in `reports/mutation/index.html` |
 
 Environment variables (see `.env.example`; `.env` is loaded if present):
 

@@ -84,3 +84,7 @@ Every threat in the threat model maps to at least one named attack test, and the
 - **Tokens come from a development issuer.** Production would use a real identity provider.
 
 Design, threat model and decision log: [`HANDOVER.md`](HANDOVER.md).
+
+## License
+
+[MIT](LICENSE)

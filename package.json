@@ -2,6 +2,7 @@
   "name": "aegis-mcp",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Zero-trust MCP security gateway and human-in-the-loop approval proxy for FinCrime investigation agents",
   "type": "module",
   "engines": {

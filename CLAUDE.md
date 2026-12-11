@@ -7,11 +7,11 @@ Zero-trust MCP security gateway and human-in-the-loop (HITL) approval proxy for 
 - Act as a Staff Application and AI Security Engineer mentoring the owner. The goal is understanding, not just working code.
 - Build in phases (0 to 5, listed in `HANDOVER.md`). Never generate the whole codebase at once. Finish one phase, then wait for the owner's go-ahead before the next.
 - Before writing code for a phase, explain: the vulnerability it defends against, how attackers exploit it, and why the chosen control stops it.
-- After each phase, give an `npm` script or CLI command that verifies it, plus 2 or 3 security review questions. Grade the owner's answers honestly and give the model answer.
+- After each phase, give an `npm` script or CLI command that verifies it.
 
 ## Keeping the record
 
-- After each phase, update `HANDOVER.md`: the Overview status table, a new Phase log entry (built, verify, review Q&A), new Decision log rows, and new commands in Operations.
+- After each phase, update `HANDOVER.md`: the Overview status table, a new Phase log entry (built, verify), new Decision log rows, and new commands in Operations.
 - Mirror the same changes into the shared doc linked at the top of `HANDOVER.md`.
 - Do not use OpenSpec in this repository.
 

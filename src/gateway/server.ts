@@ -153,16 +153,21 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
   }
 
   function finishCall(result: CallToolResult, base: LogFields & { requestId: string }, tag: string): CallToolResult {
+    const denied = (check: { readonly code: DenyCode; readonly detail: string }): CallToolResult => {
+      log("error", "call.denied", { ...base, stage: "response", code: check.code, detail: check.detail });
+      return denialResult(check.code, base.requestId);
+    };
     const checked = authorizeResponse(result, claims);
-    if (checked.kind === "deny") {
-      log("error", "call.denied", { ...base, stage: "response", code: checked.code, detail: checked.detail });
-      return denialResult(checked.code, base.requestId);
-    }
+    if (checked.kind === "deny") return denied(checked);
 
     // Stage 9: DLP. The agent gets masked PII; the audit entry records only what was found.
     const { result: redacted, findings } = redactToolResult(checked.value);
+    // Redaction rewrites text, so check again: what is authorized must be what the agent receives.
+    const final = authorizeResponse(redacted, claims);
+    if (final.kind === "deny") return denied(final);
+
     log("info", "call.allowed", { ...base, tag, dlp: findings });
-    return redacted;
+    return final.value;
   }
 
   return server;

@@ -1,5 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { type Findings, redactText, redactValue } from "./redact.js";
+import { type Finding, type Findings, redactText, redactValue } from "./redact.js";
 
 export interface RedactedResult {
   readonly result: CallToolResult;
@@ -37,4 +37,12 @@ export function redactToolResult(result: CallToolResult): RedactedResult {
     redacted.structuredContent = redactValue(result.structuredContent, "mask", findings) as Record<string, unknown>;
   }
   return { result: redacted, findings };
+}
+
+/**
+ * Findings as audit-log fields. A list, not { PASSPORT: 1 }: the audit log
+ * redacts by key name, so it would replace the count with "[PASSPORT]".
+ */
+export function findingCounts(findings: Findings): { kind: Finding; count: number }[] {
+  return Object.entries(findings).map(([kind, count]) => ({ kind: kind as Finding, count }));
 }

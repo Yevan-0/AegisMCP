@@ -14,7 +14,7 @@ import type { CryptoKey } from "jose";
 import { type AgentClaims, type TokenSettings, verifyAgentToken } from "../authz/agent-jwt.js";
 import type { RevocationList } from "../authz/revocation.js";
 import { AuditWriteError } from "../audit/logger.js";
-import { redactToolResult } from "../dlp/response.js";
+import { findingCounts, redactToolResult } from "../dlp/response.js";
 import { approvalTokenFrom, type HitlGate } from "../hitl/gate.js";
 import type { Throttle } from "../ratelimit/throttle.js";
 import { approvalRequiredResult, type DenyCode, denialResult, retryAfterSeconds } from "./errors.js";
@@ -166,7 +166,7 @@ function createMcpServer(claims: AgentClaims, options: GatewayOptions): Server {
     const final = authorizeResponse(redacted, claims);
     if (final.kind === "deny") return denied(final);
 
-    log("info", "call.allowed", { ...base, tag, dlp: findings });
+    log("info", "call.allowed", { ...base, tag, dlp: findingCounts(findings) });
     return final.value;
   }
 

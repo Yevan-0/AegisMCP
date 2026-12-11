@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -231,6 +231,25 @@ export async function rawCall(url: string, token: string, body: string): Promise
     body,
   });
   return { status: response.status, text: await response.text() };
+}
+
+export interface LoggedEvent {
+  readonly level: string;
+  readonly event: string;
+  readonly fields: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The audit entries written so far, optionally only those for one event.
+ * Denials look alike to the agent on purpose, so a test that only reads the
+ * agent's reply cannot tell which control fired. The audit log can.
+ */
+export function auditEvents(h: Harness, event?: string): LoggedEvent[] {
+  const all = readFileSync(h.auditLogPath, "utf8")
+    .split("\n")
+    .filter((l) => l.length > 0)
+    .map((l) => JSON.parse(l) as LoggedEvent);
+  return event === undefined ? all : all.filter((e) => e.event === event);
 }
 
 /** Extracts the approval request id from an APPROVAL_REQUIRED result. */

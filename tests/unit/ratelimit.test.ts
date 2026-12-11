@@ -3,6 +3,8 @@ import { ConcurrencyLimiter } from "../../src/ratelimit/concurrency.js";
 import { gcra, gcraPolicy } from "../../src/ratelimit/gcra.js";
 import { KeyedGcra } from "../../src/ratelimit/keyed-gcra.js";
 import { DenialLockout } from "../../src/ratelimit/lockout.js";
+import { Throttle } from "../../src/ratelimit/throttle.js";
+import { GENEROUS_LIMITS } from "../helpers/gateway-harness.js";
 
 const policy = gcraPolicy(60, 20); // one unit per second, 20 at once
 
@@ -102,9 +104,78 @@ describe("DenialLockout", () => {
     expect(l.remainingMs("an", 700_000)).toBe(0);
   });
 
+  it("reports no time left once a lock has passed", () => {
+    const l = lockout();
+    for (let i = 0; i < 5; i += 1) l.record("an", 0);
+    expect(l.remainingMs("an", 900_001)).toBe(0);
+  });
+
+  it("starts counting from zero after a lock", () => {
+    const l = new DenialLockout({ threshold: 2, windowMs: 600_000, durationMs: 1_000 }, 100);
+    l.record("an", 0);
+    expect(l.record("an", 0)).toBe(true);
+    expect(l.record("an", 2_000)).toBe(false);
+  });
+
+  it("a denial exactly one window old no longer counts", () => {
+    const l = new DenialLockout({ threshold: 2, windowMs: 1_000, durationMs: 1_000 }, 100);
+    l.record("an", 0);
+    expect(l.record("an", 1_000)).toBe(false);
+    expect(l.record("an", 1_999)).toBe(true);
+  });
+
+  describe("at capacity", () => {
+    const small = () => new DenialLockout({ threshold: 3, windowMs: 600_000, durationMs: 900_000 }, 2);
+
+    it("keeps counts for every key while there is room", () => {
+      const l = small();
+      for (const key of ["a", "b", "a", "b"]) expect(l.record(key, 0)).toBe(false);
+      expect(l.record("a", 0)).toBe(true);
+      expect(l.record("b", 0)).toBe(true);
+    });
+
+    it("forgets the key denied longest ago", () => {
+      const l = small();
+      for (const key of ["a", "a", "b", "c"]) l.record(key, 0);
+      expect(l.record("a", 0)).toBe(false);
+    });
+
+    it("a repeat denial makes a key the newest, so a flood of other keys evicts those first", () => {
+      const l = small();
+      for (const key of ["a", "b", "a", "c"]) l.record(key, 0);
+      expect(l.record("a", 0)).toBe(true);
+    });
+  });
+
   it("locks only the offending key", () => {
     const l = lockout();
     for (let i = 0; i < 5; i += 1) l.record("bad", i);
     expect(l.remainingMs("good", 10)).toBe(0);
+  });
+});
+
+describe("Throttle", () => {
+  const limits = { ...GENEROUS_LIMITS, per_analyst: { units_per_minute: 60, burst: 10, max_concurrent: 1 } };
+  const make = (over: Partial<typeof GENEROUS_LIMITS> = {}) => new Throttle({ ...limits, ...over }, () => 0);
+
+  it("names the limit that was hit", () => {
+    const t = make({ lockout: { deny_codes: ["CASE_SCOPE_VIOLATION"], threshold: 1, window_minutes: 1, duration_minutes: 1 } });
+    expect(t.admitCall("busy", 1).allowed).toBe(true);
+    expect(t.admitCall("busy", 1)).toEqual({ allowed: false, reason: "TOO_MANY_CONCURRENT", retryAfterMs: 1_000 });
+    expect(t.admitCall("fast", 10).allowed).toBe(true);
+    expect(t.admitCall("fast", 1)).toEqual({ allowed: false, reason: "RATE_LIMITED", retryAfterMs: 1_000 });
+    expect(t.recordDenial("bad", "CASE_SCOPE_VIOLATION")).toBe(true);
+    expect(t.admitCall("bad", 1)).toEqual({ allowed: false, reason: "LOCKED_OUT", retryAfterMs: 60_000 });
+  });
+
+  it("listing tools never holds a concurrency slot", () => {
+    const t = make();
+    expect(t.admitList("an").allowed).toBe(true);
+    expect(t.admitList("an").allowed).toBe(true);
+    expect(t.admitCall("an", 1).allowed).toBe(true);
+  });
+
+  it("a denial code outside the policy's list does not count toward a lockout", () => {
+    expect(make().recordDenial("an", "INVALID_ARGUMENTS")).toBe(false);
   });
 });

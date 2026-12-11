@@ -71,7 +71,74 @@ describe("redaction", () => {
   });
 });
 
+describe("detector boundaries", () => {
+  it.each([
+    ["4222222222222", true], // 13 digits, the shortest
+    ["6304000000000000000", true], // 19 digits, the longest
+    ["0".repeat(12), false],
+    ["0".repeat(20), false],
+    ["4111-1111-1111-1111", true],
+    ["x4111111111111111", false],
+    ["4111111111111111x", false],
+  ])("isValidPan(%j) is %s", (value, valid) => {
+    expect(isValidPan(value)).toBe(valid);
+  });
+
+  it.each(["xxGB82WEST12345698765432", "GB82WEST12345698765432!", "", "GB82"])("isValidIban(%j) is false", (value) => {
+    expect(isValidIban(value)).toBe(false);
+  });
+
+  it.each([
+    ["cardNumber", "PAN"],
+    ["card_no", "PAN"],
+    ["pan", "PAN"],
+    ["span", undefined],
+    ["panel", undefined],
+    ["dob", "DOB"],
+    ["birthDate", "DOB"],
+    ["birthday", "DOB"],
+    ["dobby", undefined],
+    ["mydob", undefined],
+    ["counterpartyIban", "IBAN"],
+  ])("kindForKey(%j) is %s", (key, kind) => {
+    expect(kindForKey(key)).toBe(kind);
+  });
+
+  it.each([
+    ["DOB: 1984-03-17", "DOB", "1984-03-17"],
+    ["date of birth 17/03/1984", "DOB", "17/03/1984"],
+    ["born on 17.03.1984", "DOB", "17.03.1984"],
+    ["born 1984-03-17", "DOB", "1984-03-17"],
+    ["passport AB123456", "PASSPORT", "AB123456"],
+    ["Passport number: 533401927", "PASSPORT", "533401927"],
+    ["passport #533401", "PASSPORT", "533401"],
+    ["acct DE89 3704 0044 0532 0130 00 ok", "IBAN", "DE89 3704 0044 0532 0130 00"],
+    ["card 4111-1111-1111-1111.", "PAN", "4111-1111-1111-1111"],
+  ])("finds exactly the PII part of %j", (text, kind, value) => {
+    const start = text.indexOf(value);
+    expect(findPii(text)).toEqual([{ kind, start, end: start + value.length, value }]);
+  });
+
+  it("keeps the text around and between matches", () => {
+    expect(remove("a GB82WEST12345698765432 b 4111111111111111 c")).toBe("a [IBAN] b [PAN] c");
+  });
+});
+
 describe("redactToolResult", () => {
+  it("masks the text of an embedded resource and drops a binary one", () => {
+    const { result, findings } = redactToolResult({
+      content: [
+        { type: "resource", resource: { uri: "case://note", text: "pay GB82WEST12345698765432" } },
+        { type: "resource", resource: { uri: "case://scan", blob: "AAAA" } },
+      ],
+    });
+    expect(result.content).toEqual([
+      { type: "resource", resource: { uri: "case://note", text: "pay GB…5432" } },
+      { type: "text", text: "[content removed by AegisMCP: not inspectable]" },
+    ]);
+    expect(findings).toEqual({ IBAN: 1, UNINSPECTABLE_CONTENT: 1 });
+  });
+
   it("rebuilds the result from known fields, dropping what it cannot vouch for", () => {
     const pii = "GB82WEST12345698765432";
     const { result, findings } = redactToolResult({
@@ -91,6 +158,13 @@ describe("redactToolResult", () => {
       ],
     });
     expect(findings).toEqual({ IBAN: 1 });
+  });
+
+  it("counts every uninspectable item and adds no structured content of its own", () => {
+    const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+    const { result, findings } = redactToolResult({ content: [image, image] });
+    expect(findings).toEqual({ UNINSPECTABLE_CONTENT: 2 });
+    expect(result).not.toHaveProperty("structuredContent");
   });
 
   it("masks text and structured content and drops content it cannot inspect", () => {

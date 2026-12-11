@@ -47,11 +47,17 @@ describe("verifyAgentToken", () => {
     ["wrong issuer", { iss: "evil-idp" }],
     ["wrong audience", { aud: "another-service" }],
     ["malformed case id", { allowed_case_id: "*" }],
+    ["analyst id with a prefix", { analyst_id: "XAN-0107" }],
+    ["analyst id with a suffix", { analyst_id: "AN-01077" }],
     ["case id with a second id appended", { allowed_case_id: "CUS-00482,CUS-00999" }],
   ])("rejects %s", async (_label, claims) => {
     const token = await forge({ claims }).sign(privateKey);
-    const result = await verifyAgentToken(token, publicKey, settings);
-    expect(result.ok).toBe(false);
+    expect(await verifyAgentToken(token, publicKey, settings)).toEqual({ ok: false, reason: "BAD_CLAIMS" });
+  });
+
+  it("rejects an oversized token even when it is correctly signed", async () => {
+    const token = await forge({ claims: { padding: "x".repeat(4096) } }).sign(privateKey);
+    expect(await verifyAgentToken(token, publicKey, settings)).toEqual({ ok: false, reason: "MALFORMED" });
   });
 
   it("rejects a token signed by another key", async () => {
@@ -91,9 +97,13 @@ describe("verifyAgentToken", () => {
 });
 
 describe("mintAgentToken", () => {
-  it("refuses a TTL above the maximum", async () => {
-    await expect(
-      mintAgentToken(privateKey, settings, { analystId: "AN-0107", allowedCaseId: "CUS-00482", ttlSeconds: 901 }),
-    ).rejects.toThrow(RangeError);
+  const mint = (ttlSeconds: number) => mintAgentToken(privateKey, settings, { analystId: "AN-0107", allowedCaseId: "CUS-00482", ttlSeconds });
+
+  it.each([901, 0, -1, 1.5, Number.NaN])("refuses a TTL of %s seconds", async (ttl) => {
+    await expect(mint(ttl)).rejects.toThrow("ttlSeconds must be an integer from 1 to 900");
+  });
+
+  it.each([1, 900])("accepts the boundary TTL of %s seconds", async (ttl) => {
+    expect((await verifyAgentToken(await mint(ttl), publicKey, settings)).ok).toBe(true);
   });
 });

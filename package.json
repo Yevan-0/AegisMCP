@@ -29,7 +29,8 @@
     "verify-audit": "tsx src/cli/verify-audit.ts",
     "verify:phase4": "npm run typecheck && npm test && npm run pin:check",
     "redteam": "vitest run tests/redteam --reporter=verbose",
-    "verify:phase5": "npm run typecheck && npm test && npm run pin:check && npm audit --audit-level=high"
+    "verify:phase5": "npm run typecheck && npm test && npm run pin:check && npm audit --audit-level=high",
+    "mutate": "stryker run"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -38,6 +39,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
     "@types/node": "^26.6.11",
     "fast-check": "^4.11.0",
     "tsx": "^4.23.15",

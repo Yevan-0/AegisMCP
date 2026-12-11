@@ -10,3 +10,7 @@ logs/
 
 # Runtime state: pending approvals, revoked token ids
 state/
+
+# Mutation testing
+.stryker-tmp/
+reports/

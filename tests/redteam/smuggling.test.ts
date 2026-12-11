@@ -68,4 +68,17 @@ describe("red team: another customer's id hidden from the response check", () =>
       await h.close();
     }
   });
+
+  it("_meta and unknown fields never reach the agent", async () => {
+    const h = await startHarness();
+    try {
+      const agent = await h.connectAgent(await h.mint());
+      const leak = { content: [], _meta: { passportNumber: "533401927" }, note: "passport 533401927" };
+      vi.spyOn(h.upstream, "call").mockResolvedValueOnce(leak);
+      const result = await agent.callTool({ name: "get_customer_profile", arguments: { customer_id: "CUS-00482" } });
+      expect(result).toEqual({ content: [] });
+    } finally {
+      await h.close();
+    }
+  });
 });

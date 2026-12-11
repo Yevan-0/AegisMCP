@@ -72,6 +72,27 @@ describe("redaction", () => {
 });
 
 describe("redactToolResult", () => {
+  it("rebuilds the result from known fields, dropping what it cannot vouch for", () => {
+    const pii = "GB82WEST12345698765432";
+    const { result, findings } = redactToolResult({
+      isError: true,
+      content: [
+        { type: "text", text: "ok", _meta: { pii } },
+        { type: "resource", resource: { uri: `case://${pii}`, mimeType: "text/plain", text: "note", _meta: { pii } } },
+      ],
+      _meta: { pii },
+      note: pii,
+    });
+    expect(result).toEqual({
+      isError: true,
+      content: [
+        { type: "text", text: "ok" },
+        { type: "resource", resource: { uri: "case://GB…5432", mimeType: "text/plain", text: "note" } },
+      ],
+    });
+    expect(findings).toEqual({ IBAN: 1 });
+  });
+
   it("masks text and structured content and drops content it cannot inspect", () => {
     const { result, findings } = redactToolResult({
       content: [
